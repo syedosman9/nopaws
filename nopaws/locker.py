@@ -22,11 +22,15 @@ from typing import Callable
 
 from nopaws import devices
 
+_EV_LED = 0x11  # evdev.ecodes.EV_LED
+_CAPSL = 0x01  # evdev.ecodes.LED_CAPSL
+
 log = logging.getLogger(__name__)
 
 KEYS_UP_WAIT_BEFORE_GRAB = 1.0
 KEYS_UP_WAIT_BEFORE_RELEASE = 1.0
 POLL_INTERVAL = 0.02
+LED_TICK = 0.5
 PENDING_REPORT_INTERVAL = 2.0
 
 
@@ -57,10 +61,15 @@ class EvdevLocker:
         discover: Callable[[], list[devices.Device]] = devices.discover,
         open_device: Callable[[str], object] = _open_evdev,
         on_event: Callable[[object, object], None] | None = None,
+        led_mode: Callable[[], str] | None = None,
     ) -> None:
         self._discover = discover
         self._open = open_device
         self._on_event = on_event
+        # Feedback: Caps Lock LED "blink"s while locked, or stays "solid".
+        self._led_mode = led_mode
+        self._leds: list = []  # (device, Caps Lock LED state before the lock)
+        self._led_lit: bool | None = None
         self._grabbed: list = []
         self._pending: list = []  # opened, waiting for held keys to come up
         self._last_pending_report = 0.0
@@ -95,6 +104,7 @@ class EvdevLocker:
 
     def release(self) -> None:
         self._stop_reader()
+        self._restore_leds()
         wait_keys_up(self._grabbed, KEYS_UP_WAIT_BEFORE_RELEASE)
         count = len(self._grabbed)
         for dev in self._grabbed:
@@ -117,7 +127,37 @@ class EvdevLocker:
             _close(dev)
             return False
         self._grabbed.append(dev)
+        self._remember_led(dev)
         return True
+
+    # Caps Lock LED feedback
+
+    def _remember_led(self, dev) -> None:
+        if self._led_mode is None:
+            return
+        try:
+            if _CAPSL not in dict(dev.capabilities()).get(_EV_LED, []):
+                return
+            self._leds.append((dev, _CAPSL in dev.leds()))
+        except (OSError, AttributeError):
+            pass
+
+    def _update_leds(self) -> None:
+        if not self._leds:
+            return
+        mode = self._led_mode()
+        lit = mode == "solid" or int(time.monotonic() / LED_TICK) % 2 == 0
+        if lit == self._led_lit:
+            return
+        self._led_lit = lit
+        for dev, _ in self._leds:
+            _set_led(dev, lit)
+
+    def _restore_leds(self) -> None:
+        for dev, was_lit in self._leds:
+            _set_led(dev, was_lit)
+        self._leds = []
+        self._led_lit = None
 
     # reading swallowed events (runs in the reader thread while locked)
 
@@ -140,11 +180,17 @@ class EvdevLocker:
     def _read_loop(self) -> None:
         live = {dev.fd: dev for dev in self._grabbed}
         while True:
-            timeout = POLL_INTERVAL if self._pending else None
+            if self._pending:
+                timeout = POLL_INTERVAL
+            elif self._leds:
+                timeout = LED_TICK / 2
+            else:
+                timeout = None
             ready, _, _ = select.select([self._wake_r, *live], [], [], timeout)
             if self._wake_r in ready:
                 return
             self._grab_pending(live)
+            self._update_leds()
             for fd in ready:
                 dev = live[fd]
                 try:
@@ -189,6 +235,13 @@ def _held(dev) -> bool:
         return bool(dev.active_keys())
     except OSError:
         return False  # gone
+
+
+def _set_led(dev, lit: bool) -> None:
+    try:
+        dev.set_led(_CAPSL, 1 if lit else 0)
+    except OSError:
+        pass  # gone
 
 
 def _held_count(dev) -> int:

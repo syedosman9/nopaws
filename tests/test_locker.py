@@ -10,6 +10,8 @@ from nopaws.locker import EvdevLocker, wait_keys_up
 class FakeDev:
     """Stands in for evdev.InputDevice, backed by a pipe so select() works."""
 
+    __hash__ = None  # like evdev.InputDevice: can't be a dict key or set member
+
     def __init__(self, path, name="fake", held=()):
         self.path, self.name = path, name
         self.held = list(held)
@@ -133,3 +135,47 @@ def test_swallowed_events_go_to_callback():
 def test_wait_keys_up_timeout():
     assert wait_keys_up([FakeDev("x", held=[1])], 0.05) is False
     assert wait_keys_up([FakeDev("x")], 0.05) is True
+
+
+class LedDev(FakeDev):
+    def __init__(self, path, lit=False):
+        super().__init__(path)
+        self.lit = lit
+        self.writes = []
+
+    def capabilities(self):
+        return {0x11: [0x01]}
+
+    def leds(self):
+        return [0x01] if self.lit else []
+
+    def set_led(self, led, value):
+        self.writes.append(value)
+        self.lit = bool(value)
+
+    def active_keys(self):
+        return []
+
+
+def test_caps_led_blinks_then_is_restored(monkeypatch):
+    monkeypatch.setattr(locker_mod, "LED_TICK", 0.1)
+    kbd = LedDev("/dev/input/event3", lit=True)  # Caps Lock was on
+    pad = FakeDev("/dev/input/event5")
+    lk = make({"/dev/input/event3": kbd, "/dev/input/event5": pad}, led_mode=lambda: "blink")
+    lk.grab()
+    time.sleep(0.5)
+    lk.release()
+    assert 0 in kbd.writes and 1 in kbd.writes  # it blinked
+    assert kbd.lit is True  # back to how it was
+
+
+def test_caps_led_solid_mode(monkeypatch):
+    monkeypatch.setattr(locker_mod, "LED_TICK", 0.1)
+    kbd = LedDev("/dev/input/event3")
+    lk = make({"/dev/input/event3": kbd, "/dev/input/event5": FakeDev("/dev/input/event5")},
+              led_mode=lambda: "solid")
+    lk.grab()
+    time.sleep(0.4)
+    lk.release()
+    assert kbd.writes[:-1] == [1]  # on once, steady; last write restores
+    assert kbd.lit is False

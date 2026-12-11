@@ -89,6 +89,11 @@ class PinMatcher:
         self.wrong = 0
         self._blocked_until = 0.0
 
+    @property
+    def waiting(self) -> bool:
+        """True while wrong tries make the next one wait."""
+        return self._clock() < self._blocked_until
+
     def key_down(self, code: int) -> None:
         if code in DIGITS:
             if len(self._typed) < MAX_LENGTH * 2:

@@ -53,7 +53,11 @@ def run(
             found = [replace(d, kind=devices.Kind.KEYBOARD) for d in found if d.node == only_device]
         return found
 
-    locker = StubLocker() if stub else EvdevLocker(discover=discover, on_event=on_event)
+    locker = StubLocker() if stub else EvdevLocker(
+        discover=discover,
+        on_event=on_event,
+        led_mode=lambda: "solid" if matcher is not None and matcher.waiting else "blink",
+    )
     controller = Controller(locker, seconds)
     stop = threading.Event()
 

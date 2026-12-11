@@ -115,3 +115,14 @@ def test_delay_is_capped(stored):
     m2_hits_before = m.wrong
     type_(m, "0000")
     assert m.wrong == m2_hits_before + 1  # accepted after exactly MAX_DELAY
+
+
+def test_waiting_flag(stored):
+    clock = Clock()
+    m, _ = make(stored, clock)
+    assert not m.waiting
+    for _ in range(3):
+        type_(m, "0000")
+    assert m.waiting
+    clock.now += pin.FIRST_DELAY
+    assert not m.waiting

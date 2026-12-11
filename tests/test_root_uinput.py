@@ -182,3 +182,25 @@ def test_right_pin_unlocks(numkbd, tmp_path):
         proc.terminate()
         out = proc.communicate(timeout=5)[0]
     assert "unlocked (pin)" in out
+
+
+def test_caps_led_blinks_on_real_device(tmp_path):
+    from evdev import UInput, ecodes as e
+
+    ui = UInput({e.EV_KEY: [e.KEY_A, e.KEY_ENTER], e.EV_LED: [e.LED_CAPSL]},
+                name="nopaws-selftest leds")
+    time.sleep(0.3)
+    target = Device(ui.device.path, "selftest", Kind.KEYBOARD)
+    lk = EvdevLocker(discover=lambda: [target], led_mode=lambda: "blink")
+    lk.grab()
+    time.sleep(1.6)
+    lk.release()
+    time.sleep(0.1)
+    led_values = []
+    try:
+        led_values = [ev.value for ev in ui.read() if ev.type == e.EV_LED]
+    except BlockingIOError:
+        pass
+    ui.close()
+    assert 1 in led_values and 0 in led_values
+    assert led_values[-1] == 0  # restored to off
