@@ -18,7 +18,7 @@ def daemon(tmp_path):
     proc = subprocess.Popen(
         [
             sys.executable, "-m", "nopaws", "--socket", sock, "daemon", "--dev",
-            "--config", str(tmp_path / "none.toml"), "--lock-seconds", "1",
+            "--config", str(tmp_path / "none.toml"), "--lock-seconds", "1", "--stub",
         ],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )

@@ -1,8 +1,33 @@
-"""Device grabbing. Milestone 1 only has a stub that grabs nothing."""
+"""Device grabbing.
+
+EvdevLocker grabs every device that devices.discover() marks for grabbing,
+using EVIOCGRAB. While grabbed, the kernel sends their events only to us, so
+the desktop sees nothing. If this process dies, the kernel drops the grabs.
+
+Stuck keys: a key that is down when we grab would never send its key-up to
+the desktop, which would then auto-repeat it (typically the Enter that ran
+`nopaws`). So a device is only grabbed once none of its keys or buttons are
+down: we wait briefly for everything to come up, then leave any device that
+still has a key held "pending" and grab it the moment its keys are up. Before
+releasing we also wait briefly for keys to come up, so the desktop doesn't get
+key-ups for presses it never saw.
+"""
 
 import logging
+import os
+import select
+import threading
+import time
+from typing import Callable
+
+from nopaws import devices
 
 log = logging.getLogger(__name__)
+
+KEYS_UP_WAIT_BEFORE_GRAB = 1.0
+KEYS_UP_WAIT_BEFORE_RELEASE = 1.0
+POLL_INTERVAL = 0.02
+PENDING_REPORT_INTERVAL = 2.0
 
 
 class StubLocker:
@@ -18,3 +43,163 @@ class StubLocker:
     def release(self) -> None:
         log.info("stub: would release input devices now")
         self.grabbed = False
+
+
+def _open_evdev(node: str):
+    import evdev
+
+    return evdev.InputDevice(node)
+
+
+class EvdevLocker:
+    def __init__(
+        self,
+        discover: Callable[[], list[devices.Device]] = devices.discover,
+        open_device: Callable[[str], object] = _open_evdev,
+        on_event: Callable[[object, object], None] | None = None,
+    ) -> None:
+        self._discover = discover
+        self._open = open_device
+        self._on_event = on_event
+        self._grabbed: list = []
+        self._pending: list = []  # opened, waiting for held keys to come up
+        self._last_pending_report = 0.0
+        self._reader: threading.Thread | None = None
+        self._wake_r, self._wake_w = -1, -1
+
+    @property
+    def grabbed_count(self) -> int:
+        return len(self._grabbed)
+
+    def grab(self) -> None:
+        opened = []
+        for target in (d for d in self._discover() if d.grab):
+            try:
+                opened.append(self._open(target.node))
+            except OSError as e:
+                log.warning("cannot open %s (%s): %s", target.node, target.name, e)
+
+        wait_keys_up(opened, KEYS_UP_WAIT_BEFORE_GRAB)
+        for dev in opened:
+            if _held(dev):
+                log.info("waiting for keys to be released on %s (%s)", dev.name, dev.path)
+                self._pending.append(dev)
+            else:
+                self._try_grab(dev)
+
+        log.info(
+            "grabbed %d of %d input devices (%d waiting)",
+            len(self._grabbed), len(opened), len(self._pending),
+        )
+        self._start_reader()
+
+    def release(self) -> None:
+        self._stop_reader()
+        wait_keys_up(self._grabbed, KEYS_UP_WAIT_BEFORE_RELEASE)
+        count = len(self._grabbed)
+        for dev in self._grabbed:
+            try:
+                dev.ungrab()
+            except OSError:
+                pass  # unplugged meanwhile, or already released
+            _close(dev)
+        for dev in self._pending:
+            log.warning("%s (%s) was never grabbed: keys stayed held", dev.name, dev.path)
+            _close(dev)
+        self._grabbed, self._pending = [], []
+        log.info("released %d input devices", count)
+
+    def _try_grab(self, dev) -> bool:
+        try:
+            dev.grab()
+        except OSError as e:
+            log.warning("cannot grab %s (%s): %s", dev.path, dev.name, e)
+            _close(dev)
+            return False
+        self._grabbed.append(dev)
+        return True
+
+    # reading swallowed events (runs in the reader thread while locked)
+
+    def _start_reader(self) -> None:
+        self._wake_r, self._wake_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        self._reader = threading.Thread(target=self._read_loop, name="reader", daemon=True)
+        self._reader.start()
+
+    def _stop_reader(self) -> None:
+        if self._reader is None:
+            return
+        os.write(self._wake_w, b"x")
+        self._reader.join(timeout=2.0)
+        if self._reader.is_alive():
+            log.warning("reader thread did not stop")
+        os.close(self._wake_r)
+        os.close(self._wake_w)
+        self._reader = None
+
+    def _read_loop(self) -> None:
+        live = {dev.fd: dev for dev in self._grabbed}
+        while True:
+            timeout = POLL_INTERVAL if self._pending else None
+            ready, _, _ = select.select([self._wake_r, *live], [], [], timeout)
+            if self._wake_r in ready:
+                return
+            self._grab_pending(live)
+            for fd in ready:
+                dev = live[fd]
+                try:
+                    for event in dev.read():
+                        if self._on_event:
+                            self._on_event(dev, event)
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    log.info("%s went away", dev.name)
+                    del live[fd]
+
+    def _grab_pending(self, live: dict) -> None:
+        now = time.monotonic()
+        report = now - self._last_pending_report >= PENDING_REPORT_INTERVAL
+        if report:
+            self._last_pending_report = now
+        for dev in list(self._pending):
+            if _held(dev):
+                if report:
+                    log.info("still waiting on %s (%s): %d held", dev.name, dev.path, _held_count(dev))
+                continue
+            self._pending.remove(dev)
+            if self._try_grab(dev):
+                log.info("grabbed %s (%s) after its keys were released", dev.name, dev.path)
+                live[dev.fd] = dev
+
+
+def wait_keys_up(devs: list, timeout: float) -> bool:
+    """Wait until no key or button is down on any device. True if all up."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if not any(_held(d) for d in devs):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(POLL_INTERVAL)
+
+
+def _held(dev) -> bool:
+    try:
+        return bool(dev.active_keys())
+    except OSError:
+        return False  # gone
+
+
+def _held_count(dev) -> int:
+    try:
+        return len(dev.active_keys())
+    except OSError:
+        return 0
+
+
+def _close(dev) -> None:
+    try:
+        dev.close()
+    except OSError:
+        pass

@@ -1,0 +1,102 @@
+"""Real-kernel tests on a virtual keyboard (uinput). Need root; skipped otherwise.
+
+They grab only the virtual device, so real input is never frozen:
+
+  pkexec env PYTHONPATH=/home/osman/Projects/nopaws PYTHONDONTWRITEBYTECODE=1 \
+    python3 -m pytest -p no:cacheprovider -q /home/osman/Projects/nopaws/tests/test_root_uinput.py
+"""
+
+import errno
+import os
+import time
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="needs root for uinput")
+
+from nopaws import locker as locker_mod  # noqa: E402
+from nopaws.devices import Device, Kind  # noqa: E402
+from nopaws.locker import EvdevLocker  # noqa: E402
+
+
+@pytest.fixture
+def vkbd():
+    from evdev import UInput, ecodes as e
+
+    ui = UInput({e.EV_KEY: [e.KEY_A, e.KEY_ENTER]}, name="nopaws-selftest keyboard")
+    time.sleep(0.3)  # let the kernel create the event node
+    yield ui
+    ui.close()
+
+
+def press(ui, key, down):
+    from evdev import ecodes as e
+
+    ui.write(e.EV_KEY, key, 1 if down else 0)
+    ui.syn()
+    time.sleep(0.05)
+
+
+def grabbed_by_someone(path):
+    """True if another process (our locker) holds the grab."""
+    import evdev
+
+    probe = evdev.InputDevice(path)
+    try:
+        probe.grab()
+    except OSError as err:
+        assert err.errno == errno.EBUSY
+        return True
+    finally:
+        probe.close()  # closing also drops our own probe grab
+    return False
+
+
+def make_locker(ui):
+    target = Device(ui.device.path, "selftest", Kind.KEYBOARD)
+    return EvdevLocker(discover=lambda: [target])
+
+
+def test_grab_and_release_real_device(vkbd):
+    lk = make_locker(vkbd)
+    lk.grab()
+    assert grabbed_by_someone(vkbd.device.path)
+    lk.release()
+    assert not grabbed_by_someone(vkbd.device.path)
+
+
+def test_held_key_delays_grab_until_released(vkbd, monkeypatch):
+    from evdev import ecodes as e
+
+    monkeypatch.setattr(locker_mod, "KEYS_UP_WAIT_BEFORE_GRAB", 0.2)
+    press(vkbd, e.KEY_ENTER, True)
+    lk = make_locker(vkbd)
+    lk.grab()
+    time.sleep(0.3)
+    assert not grabbed_by_someone(vkbd.device.path), "grabbed while Enter was down"
+    press(vkbd, e.KEY_ENTER, False)
+    time.sleep(0.2)
+    assert grabbed_by_someone(vkbd.device.path), "not grabbed after Enter came up"
+    lk.release()
+
+
+def test_events_while_grabbed_are_swallowed(vkbd):
+    import evdev
+    from evdev import ecodes as e
+
+    seen = []
+    target = Device(vkbd.device.path, "selftest", Kind.KEYBOARD)
+    lk = EvdevLocker(discover=lambda: [target], on_event=lambda d, ev: seen.append(ev))
+    watcher = evdev.InputDevice(vkbd.device.path)  # stands in for the desktop
+    lk.grab()
+    press(vkbd, e.KEY_A, True)
+    press(vkbd, e.KEY_A, False)
+    time.sleep(0.1)
+    lk.release()
+    try:
+        desktop_saw = [ev for ev in watcher.read() if ev.type == e.EV_KEY]
+    except BlockingIOError:
+        desktop_saw = []
+    watcher.close()
+    assert desktop_saw == []
+    assert [ev.value for ev in seen if ev.type == e.EV_KEY] == [1, 0]

@@ -7,7 +7,7 @@ import threading
 
 from nopaws import config, ipc
 from nopaws.controller import Controller
-from nopaws.locker import StubLocker
+from nopaws.locker import EvdevLocker, StubLocker
 from nopaws.notify import sd_notify, watchdog_interval
 
 log = logging.getLogger(__name__)
@@ -19,6 +19,8 @@ def run(
     socket_path: str,
     dev: bool,
     lock_seconds_override: float | None = None,
+    stub: bool = False,
+    lock_on_start: bool = False,
 ) -> int:
     cfg = config.load(config_path)
     seconds: float = cfg.lock_seconds(dev)
@@ -29,7 +31,7 @@ def run(
     # The kernel backstop relies on SIGALRM killing the process.
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
 
-    controller = Controller(StubLocker(), seconds)
+    controller = Controller(StubLocker() if stub else EvdevLocker(), seconds)
     stop = threading.Event()
 
     def on_signal(signum, _frame):
@@ -57,11 +59,16 @@ def run(
         seconds,
     )
     sd_notify("READY=1")
+    if lock_on_start:
+        controller.lock()
 
     ping = min(watchdog_interval() or 1.0, 1.0)
     try:
         while not stop.wait(ping):
             sd_notify("WATCHDOG=1")
+            if lock_on_start and not controller.status()["locked"]:
+                log.info("test lock finished, exiting")
+                break
     finally:
         sd_notify("STOPPING=1")
         controller.unlock("shutdown")

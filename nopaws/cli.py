@@ -23,6 +23,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--dev", action="store_true", help="cap every lock at 30 s")
     d.add_argument("--config", default=config.DEFAULT_PATH)
     d.add_argument("--lock-seconds", type=float, help=argparse.SUPPRESS)
+    d.add_argument("--stub", action="store_true", help=argparse.SUPPRESS)
+    d.add_argument("--lock-on-start", action="store_true", help=argparse.SUPPRESS)
     return p
 
 
@@ -71,6 +73,8 @@ def run_daemon(args) -> int:
         socket_path=args.socket,
         dev=args.dev,
         lock_seconds_override=args.lock_seconds,
+        stub=args.stub,
+        lock_on_start=args.lock_on_start,
     )
 
 
