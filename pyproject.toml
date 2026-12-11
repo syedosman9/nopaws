@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nopaws"
+dynamic = ["version"]
+description = "🐾 Freeze your keyboard and mouse on Linux. The screen keeps playing. No paws, no pause."
+requires-python = ">=3.11"
+keywords = [
+  "linux", "wayland", "keyboard", "mouse", "touchpad", "input",
+  "keyboard-lock", "input-blocker", "disable-keyboard", "screen-lock",
+  "evdev", "cat", "kids", "keyboard-cleaning", "xtrlock-alternative",
+  "gnome", "kde", "cli", "python",
+]
+dependencies = ["evdev>=1.6", "pyudev>=0.24"]
+
+[project.scripts]
+nopaws = "nopaws.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "nopaws.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["nopaws*"]
