@@ -18,6 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("lock", help="freeze input now (the default)")
     sub.add_parser("unlock", help="unfreeze input (works over SSH)")
     sub.add_parser("status", help="show whether input is frozen")
+    sub.add_parser("devices", help="list input devices and which ones a lock grabs")
     d = sub.add_parser("daemon", help="run the root daemon (systemd starts this)")
     d.add_argument("--dev", action="store_true", help="cap every lock at 30 s")
     d.add_argument("--config", default=config.DEFAULT_PATH)
@@ -28,6 +29,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     command = args.command or "lock"
+
+    if command == "devices":
+        from nopaws import devices
+
+        print(devices.format_table(devices.discover()))
+        return 0
 
     if command == "daemon":
         logging.basicConfig(
