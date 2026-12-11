@@ -100,3 +100,85 @@ def test_events_while_grabbed_are_swallowed(vkbd):
     watcher.close()
     assert desktop_saw == []
     assert [ev.value for ev in seen if ev.type == e.EV_KEY] == [1, 0]
+
+
+def run_daemon_on(ui, tmp_path, pin_code="4719", lock_seconds="20"):
+    import subprocess
+    import sys
+
+    from nopaws import config
+
+    cfg = str(tmp_path / "config.toml")
+    config.save(config.Config().with_pin(pin_code), cfg)
+    sock = str(tmp_path / "run" / "nopaws.sock")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "nopaws", "--socket", sock, "daemon", "--dev",
+         "--config", cfg, "--lock-seconds", lock_seconds, "--only-device", ui.device.path],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    for _ in range(50):
+        if os.path.exists(sock):
+            return proc, sock
+        time.sleep(0.1)
+    proc.kill()
+    pytest.fail("daemon did not start: " + proc.communicate()[0])
+
+
+def type_keys(ui, text):
+    from evdev import ecodes as e
+
+    for ch in text:
+        code = e.KEY_ENTER if ch == "\n" else getattr(e, f"KEY_{ch}")
+        press(ui, code, True)
+        press(ui, code, False)
+
+
+@pytest.fixture
+def numkbd():
+    from evdev import UInput, ecodes as e
+
+    keys = [getattr(e, f"KEY_{d}") for d in range(10)] + [e.KEY_ENTER, e.KEY_A]
+    ui = UInput({e.EV_KEY: keys}, name="nopaws-selftest numbers")
+    time.sleep(0.3)
+    yield ui
+    ui.close()
+
+
+def test_pin_unlocks_and_wrong_pins_back_off(numkbd, tmp_path):
+    from nopaws import ipc
+
+    proc, sock = run_daemon_on(numkbd, tmp_path)
+    try:
+        assert ipc.request(sock, "lock")["locked"]
+        time.sleep(0.3)
+        assert grabbed_by_someone(numkbd.device.path)
+        for _ in range(5):
+            type_keys(numkbd, "1111\n")  # wrong 5 times
+        time.sleep(0.5)
+        assert ipc.request(sock, "status")["locked"], "wrong PIN unlocked it"
+        type_keys(numkbd, "4719\n")  # right, but inside the back-off wait
+        time.sleep(0.5)
+        assert ipc.request(sock, "status")["locked"], "back-off was not enforced"
+    finally:
+        proc.terminate()
+        out = proc.communicate(timeout=5)[0]
+    assert "wrong PIN (3 wrong so far), next try in 5 s" in out
+    assert "unlock attempt ignored" in out
+    assert "1111" not in out and "4719" not in out
+
+
+def test_right_pin_unlocks(numkbd, tmp_path):
+    from nopaws import ipc
+
+    proc, sock = run_daemon_on(numkbd, tmp_path)
+    try:
+        ipc.request(sock, "lock")
+        time.sleep(0.3)
+        type_keys(numkbd, "4719\n")
+        time.sleep(1.5)  # scrypt check + release wait
+        assert ipc.request(sock, "status")["locked"] is False
+        assert not grabbed_by_someone(numkbd.device.path)
+    finally:
+        proc.terminate()
+        out = proc.communicate(timeout=5)[0]
+    assert "unlocked (pin)" in out

@@ -4,11 +4,15 @@ import logging
 import os
 import signal
 import threading
+from dataclasses import replace
 
-from nopaws import config, ipc
+from evdev import ecodes
+
+from nopaws import config, devices, ipc
 from nopaws.controller import Controller
 from nopaws.locker import EvdevLocker, StubLocker
 from nopaws.notify import sd_notify, watchdog_interval
+from nopaws.pin import PinMatcher
 
 log = logging.getLogger(__name__)
 
@@ -21,6 +25,7 @@ def run(
     lock_seconds_override: float | None = None,
     stub: bool = False,
     lock_on_start: bool = False,
+    only_device: str | None = None,
 ) -> int:
     cfg = config.load(config_path)
     seconds: float = cfg.lock_seconds(dev)
@@ -31,8 +36,41 @@ def run(
     # The kernel backstop relies on SIGALRM killing the process.
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
 
-    controller = Controller(StubLocker() if stub else EvdevLocker(), seconds)
+    matcher: PinMatcher | None = None
+
+    def on_event(_dev, event) -> None:
+        # Runs in the locker's reader thread. Key-downs only; never logged.
+        if matcher is not None and event.type == ecodes.EV_KEY and event.value == 1:
+            matcher.key_down(event.code)
+
+    def unlock_by_pin() -> None:
+        # Hand off: unlocking stops the reader thread we are called from.
+        threading.Thread(target=controller.unlock, args=("pin",), daemon=True).start()
+
+    def discover():
+        found = devices.discover()
+        if only_device:  # tests: grab just this one device
+            found = [replace(d, kind=devices.Kind.KEYBOARD) for d in found if d.node == only_device]
+        return found
+
+    locker = StubLocker() if stub else EvdevLocker(discover=discover, on_event=on_event)
+    controller = Controller(locker, seconds)
     stop = threading.Event()
+
+    def do_lock() -> dict:
+        nonlocal matcher
+        if controller.status()["locked"]:
+            return {"ok": True, "changed": False, **controller.status()}
+        if not stub:
+            try:
+                pin_hash = config.load(config_path).unlock_pin_hash
+            except config.ConfigError as e:
+                return {"ok": False, "error": f"bad config: {e}"}
+            if not pin_hash:
+                return {"ok": False, "error": "no unlock PIN set, run: sudo nopaws set-pin"}
+            matcher = PinMatcher(pin_hash, unlock_by_pin)
+        changed = controller.lock()
+        return {"ok": True, "changed": changed, **controller.status()}
 
     def on_signal(signum, _frame):
         log.info("got %s, shutting down", signal.Signals(signum).name)
@@ -43,8 +81,8 @@ def run(
 
     def handle(command: str) -> dict:
         if command == "lock":
-            changed = controller.lock()
-        elif command == "unlock":
+            return do_lock()
+        if command == "unlock":
             changed = controller.unlock("remote")
         else:
             changed = False
@@ -60,7 +98,11 @@ def run(
     )
     sd_notify("READY=1")
     if lock_on_start:
-        controller.lock()
+        reply = do_lock()
+        if not reply["ok"]:
+            log.error("cannot lock: %s", reply["error"])
+            server.close()
+            return 1
 
     ping = min(watchdog_interval() or 1.0, 1.0)
     try:

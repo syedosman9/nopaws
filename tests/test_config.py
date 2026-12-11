@@ -30,3 +30,44 @@ def test_rejects_bad_timeouts(tmp_path, value):
 def test_rejects_broken_toml(tmp_path):
     with pytest.raises(config.ConfigError):
         config.load(write(tmp_path, "timeout_minutes = \n"))
+
+
+def test_save_and_load_pin(tmp_path):
+    import os
+    import stat
+
+    path = str(tmp_path / "etc" / "config.toml")
+    config.save(config.Config(timeout_minutes=45).with_pin("4719"), path)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    text = open(path).read()
+    assert "4719" not in text
+    cfg = config.load(path)
+    assert cfg.timeout_minutes == 45
+    from nopaws import pin
+
+    assert pin.verify("4719", cfg.unlock_pin_hash)
+
+
+def test_rejects_bad_pin_hash(tmp_path):
+    with pytest.raises(config.ConfigError):
+        config.load(write(tmp_path, 'unlock_pin_hash = "plain1234"\n'))
+
+
+def test_set_pin_cli(tmp_path, monkeypatch, capsys):
+    from nopaws import cli, pin
+
+    answers = iter(["4719", "4719"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
+    path = str(tmp_path / "config.toml")
+    assert cli.main(["set-pin", "--config", path]) == 0
+    assert pin.verify("4719", config.load(path).unlock_pin_hash)
+
+
+def test_set_pin_cli_mismatch(tmp_path, monkeypatch):
+    from nopaws import cli
+
+    answers = iter(["4719", "4718"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
+    path = str(tmp_path / "config.toml")
+    assert cli.main(["set-pin", "--config", path]) == 1
+    assert config.load(path).unlock_pin_hash is None

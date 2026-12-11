@@ -98,3 +98,46 @@ def test_lock_and_unlock_are_logged(daemon):
     out = proc.communicate(timeout=5)[0]
     assert "locked (auto-unlock in 1 s)" in out
     assert "unlocked (remote)" in out
+
+
+def start_real_daemon(tmp_path, cfg_path):
+    """Real (non-stub) locker. Unprivileged, so it can open and grab nothing."""
+    sock = str(tmp_path / "real" / "nopaws.sock")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "nopaws", "--socket", sock, "daemon", "--dev",
+         "--config", cfg_path, "--lock-seconds", "2"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    for _ in range(50):
+        if os.path.exists(sock):
+            return proc, sock
+        time.sleep(0.1)
+    proc.kill()
+    pytest.fail("daemon did not start")
+
+
+def test_lock_refused_without_pin(tmp_path):
+    proc, sock = start_real_daemon(tmp_path, str(tmp_path / "none.toml"))
+    try:
+        r = cli(sock, "lock")
+        assert r.returncode == 1
+        assert "set-pin" in r.stderr
+        assert ipc.request(sock, "status")["locked"] is False
+    finally:
+        proc.terminate()
+        proc.wait(5)
+
+
+def test_lock_allowed_with_pin(tmp_path):
+    from nopaws import config
+
+    cfg_path = str(tmp_path / "config.toml")
+    config.save(config.Config().with_pin("4719"), cfg_path)
+    proc, sock = start_real_daemon(tmp_path, cfg_path)
+    try:
+        assert cli(sock, "lock").returncode == 0
+        assert ipc.request(sock, "status")["locked"] is True
+    finally:
+        proc.terminate()
+        out = proc.communicate(timeout=5)[0]
+    assert "4719" not in out

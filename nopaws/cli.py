@@ -1,7 +1,9 @@
 """Command line: `nopaws`, `nopaws unlock`, `nopaws status`, `nopaws daemon`."""
 
 import argparse
+import getpass
 import logging
+import os
 import sys
 
 from nopaws import __version__, config, ipc
@@ -19,12 +21,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("unlock", help="unfreeze input (works over SSH)")
     sub.add_parser("status", help="show whether input is frozen")
     sub.add_parser("devices", help="list input devices and which ones a lock grabs")
+    sp = sub.add_parser("set-pin", help="set the unlock PIN (run with sudo)")
+    sp.add_argument("--config", default=config.DEFAULT_PATH)
     d = sub.add_parser("daemon", help="run the root daemon (systemd starts this)")
     d.add_argument("--dev", action="store_true", help="cap every lock at 30 s")
     d.add_argument("--config", default=config.DEFAULT_PATH)
     d.add_argument("--lock-seconds", type=float, help=argparse.SUPPRESS)
     d.add_argument("--stub", action="store_true", help=argparse.SUPPRESS)
     d.add_argument("--lock-on-start", action="store_true", help=argparse.SUPPRESS)
+    d.add_argument("--only-device", help=argparse.SUPPRESS)
     return p
 
 
@@ -37,6 +42,9 @@ def main(argv: list[str] | None = None) -> int:
 
         print(devices.format_table(devices.discover()))
         return 0
+
+    if command == "set-pin":
+        return set_pin(args.config)
 
     if command == "daemon":
         logging.basicConfig(
@@ -65,6 +73,33 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def set_pin(path: str) -> int:
+    from nopaws import pin
+
+    if os.geteuid() != 0 and path == config.DEFAULT_PATH:
+        print("nopaws: run this with sudo", file=sys.stderr)
+        return 1
+    try:
+        current = config.load(path)
+    except config.ConfigError as e:
+        print(f"nopaws: {e}", file=sys.stderr)
+        return 1
+    print(f"Choose a PIN: {pin.MIN_LENGTH} to {pin.MAX_LENGTH} digits. "
+          "While frozen, type it and press Enter to unlock.")
+    first = getpass.getpass("New PIN: ")
+    try:
+        pin.validate(first)
+    except pin.PinError as e:
+        print(f"nopaws: {e}", file=sys.stderr)
+        return 1
+    if getpass.getpass("Same PIN again: ") != first:
+        print("nopaws: the PINs did not match, nothing changed", file=sys.stderr)
+        return 1
+    config.save(current.with_pin(first), path)
+    print(f"PIN saved to {path}. It is used from the next lock on.")
+    return 0
+
+
 def run_daemon(args) -> int:
     from nopaws import daemon
 
@@ -75,6 +110,7 @@ def run_daemon(args) -> int:
         lock_seconds_override=args.lock_seconds,
         stub=args.stub,
         lock_on_start=args.lock_on_start,
+        only_device=args.only_device,
     )
 
 
