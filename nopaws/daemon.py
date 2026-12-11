@@ -1,7 +1,8 @@
-"""The root daemon: control socket, lock state and watchdog pings."""
+"""The root daemon: lock combo watcher, control socket, lock state, watchdog."""
 
 import logging
 import os
+import select
 import signal
 import threading
 from dataclasses import replace
@@ -13,6 +14,7 @@ from nopaws.controller import Controller
 from nopaws.locker import EvdevLocker, StubLocker
 from nopaws.notify import sd_notify, watchdog_interval
 from nopaws.pin import PinMatcher
+from nopaws.watcher import COMBO_NAME, Watcher
 
 log = logging.getLogger(__name__)
 
@@ -61,7 +63,13 @@ def run(
     controller = Controller(locker, seconds)
     stop = threading.Event()
 
+    lock_request = threading.Lock()  # combo and socket can both ask to lock
+
     def do_lock() -> dict:
+        with lock_request:
+            return _do_lock()
+
+    def _do_lock() -> dict:
         nonlocal matcher
         if controller.status()["locked"]:
             return {"ok": True, "changed": False, **controller.status()}
@@ -92,12 +100,17 @@ def run(
             changed = False
         return {"ok": True, "changed": changed, **controller.status()}
 
+    watcher = None if stub else Watcher(discover=discover)
+    if watcher:
+        watcher.refresh()
+
     allowed = {0, os.geteuid()}
     server = ipc.Server(socket_path, handle, allowed)
     server.start()
     log.info(
-        "nopaws daemon ready%s, locks auto-release after %d s",
+        "nopaws daemon ready%s, press %s to freeze, locks auto-release after %d s",
         " (dev mode)" if dev else "",
+        COMBO_NAME,
         seconds,
     )
     sd_notify("READY=1")
@@ -108,15 +121,38 @@ def run(
             server.close()
             return 1
 
+    # Main loop. It pings the systemd watchdog every round, so if it hangs,
+    # systemd kills us and the kernel releases every grab.
     ping = min(watchdog_interval() or 1.0, 1.0)
+    was_locked = lock_on_start or controller.status()["locked"]
     try:
-        while not stop.wait(ping):
+        while not stop.is_set():
+            fds = watcher.fds() if watcher else []
+            try:
+                ready, _, _ = select.select(fds, [], [], ping)
+            except InterruptedError:
+                ready = []
             sd_notify("WATCHDOG=1")
-            if lock_on_start and not controller.status()["locked"]:
-                log.info("test lock finished, exiting")
-                break
+
+            locked = controller.status()["locked"]
+            if was_locked and not locked:
+                if watcher:
+                    watcher.resync()  # keys pressed while frozen weren't seen
+                if lock_on_start:
+                    log.info("test lock finished, exiting")
+                    break
+            was_locked = locked
+
+            if watcher and watcher.handle(ready) and not locked:
+                log.info("%s pressed", COMBO_NAME)
+                reply = do_lock()
+                if not reply["ok"]:
+                    log.error("cannot lock: %s", reply["error"])
+                was_locked = controller.status()["locked"]
     finally:
         sd_notify("STOPPING=1")
         controller.unlock("shutdown")
+        if watcher:
+            watcher.close()
         server.close()
     return 0

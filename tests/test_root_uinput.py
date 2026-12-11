@@ -204,3 +204,69 @@ def test_caps_led_blinks_on_real_device(tmp_path):
     ui.close()
     assert 1 in led_values and 0 in led_values
     assert led_values[-1] == 0  # restored to off
+
+
+def test_lock_combo_freezes_then_pin_unlocks(numkbd_with_mods, tmp_path):
+    from evdev import ecodes as e
+
+    from nopaws import ipc
+
+    ui = numkbd_with_mods
+    proc, sock = run_daemon_on(ui, tmp_path)
+    try:
+        time.sleep(0.3)
+        assert ipc.request(sock, "status")["locked"] is False
+        for key in (e.KEY_LEFTCTRL, e.KEY_LEFTALT, e.KEY_LEFTSHIFT, e.KEY_L):
+            press(ui, key, True)
+        for key in (e.KEY_L, e.KEY_LEFTSHIFT, e.KEY_LEFTALT, e.KEY_LEFTCTRL):
+            press(ui, key, False)
+        time.sleep(1.5)
+        assert ipc.request(sock, "status")["locked"] is True, "combo did not lock"
+        assert grabbed_by_someone(ui.device.path)
+        type_keys(ui, "4719\n")
+        time.sleep(1.5)
+        assert ipc.request(sock, "status")["locked"] is False
+        # Combo works again after an unlock
+        for key in (e.KEY_LEFTCTRL, e.KEY_LEFTALT, e.KEY_LEFTSHIFT, e.KEY_L):
+            press(ui, key, True)
+        for key in (e.KEY_L, e.KEY_LEFTSHIFT, e.KEY_LEFTALT, e.KEY_LEFTCTRL):
+            press(ui, key, False)
+        time.sleep(1.5)
+        assert ipc.request(sock, "status")["locked"] is True, "combo did not lock twice"
+    finally:
+        proc.terminate()
+        out = proc.communicate(timeout=5)[0]
+    assert out.count("Ctrl+Alt+Shift+L pressed") == 2
+
+
+def test_partial_combo_does_not_lock(numkbd_with_mods, tmp_path):
+    from evdev import ecodes as e
+
+    from nopaws import ipc
+
+    ui = numkbd_with_mods
+    proc, sock = run_daemon_on(ui, tmp_path)
+    try:
+        time.sleep(0.3)
+        for key in (e.KEY_LEFTCTRL, e.KEY_LEFTALT, e.KEY_L):  # no Shift
+            press(ui, key, True)
+        for key in (e.KEY_L, e.KEY_LEFTALT, e.KEY_LEFTCTRL):
+            press(ui, key, False)
+        time.sleep(1.0)
+        assert ipc.request(sock, "status")["locked"] is False
+    finally:
+        proc.terminate()
+        proc.communicate(timeout=5)
+
+
+@pytest.fixture
+def numkbd_with_mods():
+    from evdev import UInput, ecodes as e
+
+    keys = [getattr(e, f"KEY_{d}") for d in range(10)] + [
+        e.KEY_ENTER, e.KEY_L, e.KEY_LEFTCTRL, e.KEY_LEFTALT, e.KEY_LEFTSHIFT,
+    ]
+    ui = UInput({e.EV_KEY: keys}, name="nopaws-selftest combo")
+    time.sleep(0.3)
+    yield ui
+    ui.close()
