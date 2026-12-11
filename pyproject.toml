@@ -7,6 +7,7 @@ name = "nopaws"
 dynamic = ["version"]
 description = "🐾 Freeze your keyboard and mouse on Linux. The screen keeps playing. No paws, no pause."
 requires-python = ">=3.11"
+license = "MIT"
 keywords = [
   "linux", "wayland", "keyboard", "mouse", "touchpad", "input",
   "keyboard-lock", "input-blocker", "disable-keyboard", "screen-lock",
