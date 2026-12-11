@@ -179,3 +179,64 @@ def test_caps_led_solid_mode(monkeypatch):
     lk.release()
     assert kbd.writes[:-1] == [1]  # on once, steady; last write restores
     assert kbd.lit is False
+
+
+def test_rescan_grabs_newly_plugged_device():
+    devs = list(DEVICES)
+    fakes = {d.node: FakeDev(d.node) for d in devs}
+    lk = EvdevLocker(discover=lambda: devs, open_device=fakes.__getitem__)
+    lk.grab()
+    new = Device("/dev/input/event20", "usb kbd", Kind.KEYBOARD)
+    fakes[new.node] = FakeDev(new.node)
+    devs.append(new)
+    lk.rescan()
+    time.sleep(0.1)
+    assert fakes[new.node].grabbed
+    assert lk.grabbed_count == 3
+    lk.release()
+    assert not fakes[new.node].grabbed
+
+
+def test_rescan_does_not_reopen_grabbed_devices():
+    opens = []
+    fakes = {d.node: FakeDev(d.node) for d in DEVICES}
+
+    def opener(node):
+        opens.append(node)
+        return fakes[node]
+
+    lk = EvdevLocker(discover=lambda: DEVICES, open_device=opener)
+    lk.grab()
+    lk.rescan()
+    time.sleep(0.1)
+    lk.release()
+    assert sorted(opens) == ["/dev/input/event3", "/dev/input/event5"]
+
+
+def test_unplugged_device_is_dropped_and_replug_is_grabbed():
+    class Unpluggable(FakeDev):
+        gone = False
+
+        def read(self):
+            if self.gone:
+                raise OSError(19, "No such device")
+            return super().read()
+
+    fakes = {d.node: Unpluggable(d.node) for d in DEVICES}
+    lk = make(fakes)
+    lk.grab()
+    kbd = fakes["/dev/input/event3"]
+    kbd.gone = True
+    os.write(kbd._w, b"e")  # the kernel wakes readers on unplug
+    time.sleep(0.1)
+    assert lk.grabbed_count == 1 and kbd.closed
+    fakes["/dev/input/event3"] = Unpluggable("/dev/input/event3")  # same node again
+    lk.rescan()
+    time.sleep(0.1)
+    assert fakes["/dev/input/event3"].grabbed
+    lk.release()
+
+
+def test_rescan_when_not_locked_is_harmless():
+    lk = make({d.node: FakeDev(d.node) for d in DEVICES})
+    lk.rescan()

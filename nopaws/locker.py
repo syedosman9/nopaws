@@ -22,6 +22,8 @@ from typing import Callable
 
 from nopaws import devices
 
+_WAKE_STOP = b"x"
+_WAKE_RESCAN = b"r"
 _EV_LED = 0x11  # evdev.ecodes.EV_LED
 _CAPSL = 0x01  # evdev.ecodes.LED_CAPSL
 
@@ -43,6 +45,9 @@ class StubLocker:
     def grab(self) -> None:
         log.info("stub: would grab input devices now")
         self.grabbed = True
+
+    def rescan(self) -> None:
+        log.info("stub: would grab newly plugged devices now")
 
     def release(self) -> None:
         log.info("stub: would release input devices now")
@@ -75,19 +80,14 @@ class EvdevLocker:
         self._last_pending_report = 0.0
         self._reader: threading.Thread | None = None
         self._wake_r, self._wake_w = -1, -1
+        self._wake_lock = threading.Lock()  # guards the wake pipe's lifetime
 
     @property
     def grabbed_count(self) -> int:
         return len(self._grabbed)
 
     def grab(self) -> None:
-        opened = []
-        for target in (d for d in self._discover() if d.grab):
-            try:
-                opened.append(self._open(target.node))
-            except OSError as e:
-                log.warning("cannot open %s (%s): %s", target.node, target.name, e)
-
+        opened = self._open_new_targets()
         wait_keys_up(opened, KEYS_UP_WAIT_BEFORE_GRAB)
         for dev in opened:
             if _held(dev):
@@ -101,6 +101,15 @@ class EvdevLocker:
             len(self._grabbed), len(opened), len(self._pending),
         )
         self._start_reader()
+
+    def rescan(self) -> None:
+        """Grab devices plugged in since the lock started. Any thread."""
+        with self._wake_lock:
+            if self._reader is not None:
+                try:
+                    os.write(self._wake_w, _WAKE_RESCAN)
+                except OSError:
+                    pass  # pipe full: a rescan is already queued
 
     def release(self) -> None:
         self._stop_reader()
@@ -118,6 +127,18 @@ class EvdevLocker:
             _close(dev)
         self._grabbed, self._pending = [], []
         log.info("released %d input devices", count)
+
+    def _open_new_targets(self) -> list:
+        known = {d.path for d in self._grabbed} | {d.path for d in self._pending}
+        opened = []
+        for target in self._discover():
+            if not target.grab or target.node in known:
+                continue
+            try:
+                opened.append(self._open(target.node))
+            except OSError as e:
+                log.warning("cannot open %s (%s): %s", target.node, target.name, e)
+        return opened
 
     def _try_grab(self, dev) -> bool:
         try:
@@ -169,13 +190,14 @@ class EvdevLocker:
     def _stop_reader(self) -> None:
         if self._reader is None:
             return
-        os.write(self._wake_w, b"x")
-        self._reader.join(timeout=2.0)
-        if self._reader.is_alive():
-            log.warning("reader thread did not stop")
-        os.close(self._wake_r)
-        os.close(self._wake_w)
-        self._reader = None
+        with self._wake_lock:
+            os.write(self._wake_w, _WAKE_STOP)
+            self._reader.join(timeout=2.0)
+            if self._reader.is_alive():
+                log.warning("reader thread did not stop")
+            os.close(self._wake_r)
+            os.close(self._wake_w)
+            self._reader = None
 
     def _read_loop(self) -> None:
         live = {dev.fd: dev for dev in self._grabbed}
@@ -188,11 +210,20 @@ class EvdevLocker:
                 timeout = None
             ready, _, _ = select.select([self._wake_r, *live], [], [], timeout)
             if self._wake_r in ready:
-                return
+                try:
+                    wake = os.read(self._wake_r, 64)
+                except BlockingIOError:
+                    wake = b""
+                if _WAKE_STOP in wake:
+                    return
+                if _WAKE_RESCAN in wake:
+                    self._grab_new(live)
             self._grab_pending(live)
             self._update_leds()
             for fd in ready:
-                dev = live[fd]
+                dev = live.get(fd)
+                if dev is None:
+                    continue
                 try:
                     for event in dev.read():
                         if self._on_event:
@@ -200,8 +231,24 @@ class EvdevLocker:
                 except BlockingIOError:
                     pass
                 except OSError:
-                    log.info("%s went away", dev.name)
+                    log.info("%s (%s) was unplugged", dev.name, dev.path)
                     del live[fd]
+                    self._forget(dev)
+
+    def _grab_new(self, live: dict) -> None:
+        for dev in self._open_new_targets():
+            if _held(dev):
+                log.info("waiting for keys to be released on %s (%s)", dev.name, dev.path)
+                self._pending.append(dev)
+            elif self._try_grab(dev):
+                log.info("grabbed newly plugged %s (%s)", dev.name, dev.path)
+                live[dev.fd] = dev
+
+    def _forget(self, dev) -> None:
+        """Drop an unplugged device, so a re-plugged one is grabbed again."""
+        self._grabbed = [d for d in self._grabbed if d is not dev]
+        self._leds = [(d, lit) for d, lit in self._leds if d is not dev]
+        _close(dev)
 
     def _grab_pending(self, live: dict) -> None:
         now = time.monotonic()

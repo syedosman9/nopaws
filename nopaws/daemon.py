@@ -27,7 +27,7 @@ def run(
     lock_seconds_override: float | None = None,
     stub: bool = False,
     lock_on_start: bool = False,
-    only_device: str | None = None,
+    only_name: str | None = None,
 ) -> int:
     cfg = config.load(config_path)
     seconds: float = cfg.lock_seconds(dev)
@@ -51,8 +51,12 @@ def run(
 
     def discover():
         found = devices.discover()
-        if only_device:  # tests: grab just this one device
-            found = [replace(d, kind=devices.Kind.KEYBOARD) for d in found if d.node == only_device]
+        if only_name:  # tests: use only devices whose name starts with this
+            found = [
+                replace(d, kind=devices.Kind.KEYBOARD)
+                for d in found
+                if d.name.startswith(only_name)
+            ]
         return found
 
     locker = StubLocker() if stub else EvdevLocker(
@@ -103,6 +107,7 @@ def run(
     watcher = None if stub else Watcher(discover=discover)
     if watcher:
         watcher.refresh()
+    hotplug = None if stub else _udev_monitor()
 
     allowed = {0, os.geteuid()}
     server = ipc.Server(socket_path, handle, allowed)
@@ -128,6 +133,8 @@ def run(
     try:
         while not stop.is_set():
             fds = watcher.fds() if watcher else []
+            if hotplug:
+                fds.append(hotplug.fileno())
             try:
                 ready, _, _ = select.select(fds, [], [], ping)
             except InterruptedError:
@@ -143,6 +150,11 @@ def run(
                     break
             was_locked = locked
 
+            if hotplug and hotplug.fileno() in ready and _devices_added(hotplug):
+                watcher.refresh()
+                if locked:
+                    locker.rescan()
+
             if watcher and watcher.handle(ready) and not locked:
                 log.info("%s pressed", COMBO_NAME)
                 reply = do_lock()
@@ -156,3 +168,22 @@ def run(
             watcher.close()
         server.close()
     return 0
+
+
+def _udev_monitor():
+    import pyudev
+
+    monitor = pyudev.Monitor.from_netlink(pyudev.Context())
+    monitor.filter_by("input")
+    monitor.start()
+    return monitor
+
+
+def _devices_added(monitor) -> bool:
+    """Drain pending udev events. True if an input event device was added."""
+    added = False
+    while (device := monitor.poll(timeout=0)) is not None:
+        if device.action == "add" and device.sys_name.startswith("event"):
+            log.info("input device plugged in: %s", device.device_node)
+            added = True
+    return added

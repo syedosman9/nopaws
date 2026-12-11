@@ -102,7 +102,7 @@ def test_events_while_grabbed_are_swallowed(vkbd):
     assert [ev.value for ev in seen if ev.type == e.EV_KEY] == [1, 0]
 
 
-def run_daemon_on(ui, tmp_path, pin_code="4719", lock_seconds="20"):
+def run_daemon_on(ui, tmp_path, pin_code="4719", lock_seconds="20", only_name=None):
     import subprocess
     import sys
 
@@ -113,7 +113,7 @@ def run_daemon_on(ui, tmp_path, pin_code="4719", lock_seconds="20"):
     sock = str(tmp_path / "run" / "nopaws.sock")
     proc = subprocess.Popen(
         [sys.executable, "-m", "nopaws", "--socket", sock, "daemon", "--dev",
-         "--config", cfg, "--lock-seconds", lock_seconds, "--only-device", ui.device.path],
+         "--config", cfg, "--lock-seconds", lock_seconds, "--only-name", only_name or ui.name],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     for _ in range(50):
@@ -270,3 +270,91 @@ def numkbd_with_mods():
     time.sleep(0.3)
     yield ui
     ui.close()
+
+
+def new_vkbd(name):
+    from evdev import UInput, ecodes as e
+
+    keys = [getattr(e, f"KEY_{d}") for d in range(10)] + [
+        e.KEY_ENTER, e.KEY_L, e.KEY_LEFTCTRL, e.KEY_LEFTALT, e.KEY_LEFTSHIFT,
+    ]
+    ui = UInput({e.EV_KEY: keys}, name=name)
+    time.sleep(0.3)
+    return ui
+
+
+def test_hotplugged_device_is_grabbed_while_locked(tmp_path):
+    from nopaws import ipc
+
+    first = new_vkbd("nopaws-selftest hp-first")
+    proc, sock = run_daemon_on(first, tmp_path, only_name="nopaws-selftest hp")
+    second = None
+    try:
+        ipc.request(sock, "lock")
+        time.sleep(0.3)
+        assert grabbed_by_someone(first.device.path)
+        second = new_vkbd("nopaws-selftest hp-second")  # plugged in while frozen
+        time.sleep(1.0)
+        assert grabbed_by_someone(second.device.path), "hot-plugged device not grabbed"
+        type_keys(second, "4719\n")  # PIN works on the new keyboard too
+        time.sleep(1.5)
+        assert ipc.request(sock, "status")["locked"] is False
+        assert not grabbed_by_someone(second.device.path)
+    finally:
+        proc.terminate()
+        out = proc.communicate(timeout=5)[0]
+        first.close()
+        if second:
+            second.close()
+    assert "grabbed newly plugged" in out
+
+
+def test_hotplugged_keyboard_can_lock_with_combo(tmp_path):
+    from evdev import ecodes as e
+
+    from nopaws import ipc
+
+    first = new_vkbd("nopaws-selftest hc-first")
+    proc, sock = run_daemon_on(first, tmp_path, only_name="nopaws-selftest hc")
+    second = None
+    try:
+        time.sleep(0.3)
+        second = new_vkbd("nopaws-selftest hc-second")
+        time.sleep(1.0)
+        for key in (e.KEY_LEFTCTRL, e.KEY_LEFTALT, e.KEY_LEFTSHIFT, e.KEY_L):
+            press(second, key, True)
+        for key in (e.KEY_L, e.KEY_LEFTSHIFT, e.KEY_LEFTALT, e.KEY_LEFTCTRL):
+            press(second, key, False)
+        time.sleep(1.5)
+        assert ipc.request(sock, "status")["locked"] is True
+    finally:
+        proc.terminate()
+        proc.communicate(timeout=5)
+        first.close()
+        if second:
+            second.close()
+
+
+def test_unplug_while_locked_keeps_working(tmp_path):
+    from nopaws import ipc
+
+    first = new_vkbd("nopaws-selftest up-first")
+    second = new_vkbd("nopaws-selftest up-second")
+    proc, sock = run_daemon_on(first, tmp_path, only_name="nopaws-selftest up")
+    try:
+        ipc.request(sock, "lock")
+        time.sleep(0.3)
+        second.close()  # unplugged while frozen
+        time.sleep(0.5)
+        assert proc.poll() is None, "daemon died on unplug"
+        assert ipc.request(sock, "status")["locked"] is True
+        assert grabbed_by_someone(first.device.path)
+        type_keys(first, "4719\n")
+        time.sleep(1.5)
+        assert ipc.request(sock, "status")["locked"] is False
+    finally:
+        proc.terminate()
+        out = proc.communicate(timeout=5)[0]
+        first.close()
+    assert "was unplugged" in out
+    assert "Traceback" not in out

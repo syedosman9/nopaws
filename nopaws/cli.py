@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--lock-seconds", type=float, help=argparse.SUPPRESS)
     d.add_argument("--stub", action="store_true", help=argparse.SUPPRESS)
     d.add_argument("--lock-on-start", action="store_true", help=argparse.SUPPRESS)
-    d.add_argument("--only-device", help=argparse.SUPPRESS)
+    d.add_argument("--only-name", help=argparse.SUPPRESS)
     return p
 
 
@@ -110,7 +110,7 @@ def run_daemon(args) -> int:
         lock_seconds_override=args.lock_seconds,
         stub=args.stub,
         lock_on_start=args.lock_on_start,
-        only_device=args.only_device,
+        only_name=args.only_name,
     )
 
 
