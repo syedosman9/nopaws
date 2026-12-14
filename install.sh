@@ -15,6 +15,9 @@ fi
 missing=""
 python3 -c "import evdev" 2>/dev/null || missing="$missing python3-evdev"
 python3 -c "import pyudev" 2>/dev/null || missing="$missing python3-pyudev"
+python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk' 2>/dev/null || missing="$missing python3-gi gir1.2-gtk-3.0"
+python3 -c 'import gi; gi.require_foreign("cairo")' 2>/dev/null || missing="$missing python3-gi-cairo"
+command -v ffmpeg >/dev/null || missing="$missing ffmpeg"
 if [ -n "$missing" ]; then
   if command -v apt-get >/dev/null; then
     echo "Installing:$missing"
@@ -29,6 +32,13 @@ echo "Installing nopaws to $LIB"
 rm -rf "$LIB"
 install -d -m 0755 "$LIB/nopaws"
 install -m 0644 "$SRC"/nopaws/*.py "$LIB/nopaws/"
+install -d -m 0755 "$LIB/nopaws/art"
+set -- "$SRC"/nopaws/art/*.webp
+if [ -e "$1" ]; then
+  install -m 0644 "$@" "$LIB/nopaws/art/"
+else
+  echo "Warning: cat art (nopaws/art/*.webp) is missing; the cat will not have pictures." >&2
+fi
 
 cat > "$BIN" <<WRAPPER
 #!/usr/bin/python3 -I
@@ -40,6 +50,8 @@ WRAPPER
 chmod 0755 "$BIN"
 
 install -m 0644 "$SRC/packaging/nopaws.service" "$UNIT"
+install -d -m 0755 /etc/xdg/autostart
+install -m 0644 "$SRC/packaging/nopaws-cat.desktop" /etc/xdg/autostart/nopaws-cat.desktop
 
 has_pin() {
   python3 -I -c "import sys; sys.path.insert(0, '$LIB')
@@ -65,4 +77,7 @@ the timeout (default 30 minutes, set timeout_minutes in /etc/nopaws/config.toml)
   sudo nopaws status     is it frozen?
   sudo nopaws unlock     unfreeze, e.g. over SSH
   sudo nopaws set-pin    change the PIN
+  sudo nopaws photos     photos taken of touches while frozen
+
+The watch cat starts at your next login. Log out and in, or run: nopaws cat &
 DONE
