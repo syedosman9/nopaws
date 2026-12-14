@@ -3,7 +3,8 @@
 World-connectable, but nothing a client sends is ever read. `publish` is
 called from the daemon's critical threads, so it never blocks: sockets are
 non-blocking, what a client cannot take yet is queued (a flusher thread
-retries), and a client whose queue passes MAX_PENDING is dropped.
+retries only while something is pending), a client whose queue passes
+MAX_PENDING is dropped, and at most MAX_CLIENTS are served at once.
 """
 
 import json
@@ -18,6 +19,8 @@ log = logging.getLogger(__name__)
 DEFAULT_SOCKET = "/run/nopaws/events.sock"
 MAX_PENDING = 1 << 20  # bytes queued per client before it is dropped
 FLUSH_INTERVAL = 0.02
+MAX_CLIENTS = 16  # the daemon runs as root: keep local users from eating its fds
+ACCEPT_RETRY = 0.1
 
 
 class EventHub:
@@ -28,6 +31,8 @@ class EventHub:
         self._flusher: threading.Thread | None = None
         self._lock = threading.Lock()
         self._clients: dict[socket.socket, bytearray] = {}
+        self._wake = threading.Event()  # set while some client has queued bytes
+        self._full_logged = False
         self._line = _encode({"state": "unfrozen"})
 
     def start(self) -> None:
@@ -39,13 +44,9 @@ class EventHub:
         except FileNotFoundError:
             pass
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
-        old_umask = os.umask(0o000)
-        try:
-            sock.bind(self._path)
-        finally:
-            os.umask(old_umask)
+        sock.bind(self._path)
         os.chmod(self._path, 0o666)
-        sock.listen(8)
+        sock.listen(MAX_CLIENTS * 2)
         self._sock = sock
         self._thread = threading.Thread(target=self._serve, name="events", daemon=True)
         self._thread.start()
@@ -67,6 +68,7 @@ class EventHub:
             except OSError:
                 pass
             sock.close()
+        self._wake.set()  # let the flusher see the hub is closed
         for attr in ("_thread", "_flusher"):
             thread = getattr(self, attr)
             if thread is not None:
@@ -85,21 +87,39 @@ class EventHub:
         sock = self._sock
         while sock is not None and self._sock is sock:
             try:
-                conn, _ = sock.accept()
-            except OSError:
-                return  # closed
+                conn, _ = self._accept(sock)
+            except OSError as e:
+                if self._sock is not sock:
+                    return  # closed
+                log.warning("event socket accept failed: %s", e)
+                time.sleep(ACCEPT_RETRY)
+                continue
             conn.setblocking(False)
             with self._lock:
                 if self._sock is not sock:
                     conn.close()
                     continue
+                if len(self._clients) >= MAX_CLIENTS:
+                    conn.close()
+                    if not self._full_logged:
+                        self._full_logged = True
+                        log.warning("event socket full (%d clients), refusing", MAX_CLIENTS)
+                    continue
+                self._full_logged = False
                 self._clients[conn] = bytearray()
                 self._queue(conn, self._line)
 
+    def _accept(self, sock: socket.socket) -> tuple[socket.socket, object]:
+        return sock.accept()
+
     def _flush_loop(self) -> None:
-        while self._sock is not None:
+        while True:
+            self._wake.wait()  # idle: no wakeups
+            if self._sock is None:
+                return
             time.sleep(FLUSH_INTERVAL)
             with self._lock:
+                self._wake.clear()
                 for client, pending in list(self._clients.items()):
                     if pending:
                         self._queue(client, b"")
@@ -118,6 +138,8 @@ class EventHub:
             return
         if len(pending) > MAX_PENDING:
             self._drop(client)
+        elif pending:
+            self._wake.set()
 
     def _drop(self, client: socket.socket) -> None:
         del self._clients[client]
