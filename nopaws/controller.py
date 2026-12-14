@@ -42,6 +42,7 @@ class Controller:
         backstop_grace: float = BACKSTOP_GRACE_SECONDS,
         use_kernel_backstop: bool = True,
         die: Callable[[int], None] = os._exit,
+        on_change: Callable[[bool, str], None] | None = None,
     ) -> None:
         if lock_seconds <= 0:
             raise ValueError("lock_seconds must be positive")
@@ -50,6 +51,7 @@ class Controller:
         self._grace = backstop_grace
         self._use_kernel_backstop = use_kernel_backstop
         self._die_fn = die
+        self._on_change = on_change
         self._state = threading.Lock()
         self._timer: threading.Timer | None = None
         self._locked_at: float | None = None
@@ -76,6 +78,7 @@ class Controller:
                 raise
             self._locked_at = time.monotonic()
             log.info("locked (auto-unlock in %d s)", self._seconds)
+            self._notify(True, "lock")
             return True
 
     def unlock(self, reason: str) -> bool:
@@ -99,7 +102,17 @@ class Controller:
         self._disarm()
         self._locked_at = None
         log.info("unlocked (%s)", reason)
+        self._notify(False, reason)
         return True
+
+    def _notify(self, locked: bool, reason: str) -> None:
+        """Tell the change hook. Called with the state lock held, so it must be cheap."""
+        if self._on_change is None:
+            return
+        try:
+            self._on_change(locked, reason)
+        except Exception:
+            log.exception("on_change hook failed")
 
     def _release_or_die(self) -> None:
         try:
