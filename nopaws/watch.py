@@ -1,0 +1,143 @@
+"""Touch detection and intruder-photo decisions while locked (pure logic, no I/O).
+
+Only timestamps are recorded. Key codes are never stored or logged.
+"""
+
+import logging
+from dataclasses import dataclass
+
+from evdev import ecodes as e
+
+log = logging.getLogger(__name__)
+
+TOUCH_GAP = 30.0
+QUIET_AFTER = 5.0
+PIN_WINDOW = 30.0
+MAX_PHOTOS_PER_LOCK = 10
+
+
+def is_touch(type: int, code: int, value: int) -> bool:
+    """True for a key press or relative motion; releases, repeats and the rest are not touches."""
+    if type == e.EV_KEY:
+        return value == 1
+    return type == e.EV_REL and value != 0
+
+
+@dataclass(frozen=True)
+class Emit:
+    payload: dict
+
+
+@dataclass(frozen=True)
+class Capture:
+    touch_id: int
+
+
+@dataclass(frozen=True)
+class Save:
+    touch_id: int
+    data: bytes
+    taken_at: float
+
+
+@dataclass(frozen=True)
+class Drop:
+    touch_id: int
+
+
+Action = Emit | Capture | Save | Drop
+
+
+class _Photo:
+    """A requested capture: in flight, held, or decided ('save' or 'drop')."""
+
+    def __init__(self, start: float):
+        self.start = start
+        self.decision: str | None = None
+        self.held: tuple[bytes, float] | None = None
+
+
+class WatchState:
+    def __init__(self, camera: bool):
+        self.camera = camera
+        self.touches = 0
+        self._locked = False
+        self._next_id = 1
+        self._reset()
+
+    def _reset(self) -> None:
+        self.touches = 0
+        self._last_input: float | None = None
+        self._quiet_sent = False
+        self._captures = 0
+        self._photos: dict[int, _Photo] = {}
+
+    def lock(self, now: float) -> list[Action]:
+        self._reset()
+        self._locked = True
+        return [Emit({"state": "frozen", "camera": self.camera})]
+
+    def input(self, now: float) -> list[Action]:
+        if not self._locked:
+            return []
+        new_touch = self._last_input is None or now - self._last_input >= TOUCH_GAP
+        self._last_input = now
+        was_quiet = self._quiet_sent
+        self._quiet_sent = False
+        if new_touch:
+            self.touches += 1
+            actions: list[Action] = [Emit({"state": "touched"})]
+            if self.camera and self._captures < MAX_PHOTOS_PER_LOCK:
+                self._captures += 1
+                touch_id = self._next_id
+                self._next_id += 1
+                self._photos[touch_id] = _Photo(now)
+                actions.append(Capture(touch_id))
+            return actions
+        return [Emit({"state": "touched"})] if was_quiet else []
+
+    def frame(self, touch_id: int, data: bytes | None, taken_at: float,
+              now: float) -> list[Action]:
+        photo = self._photos.get(touch_id)
+        if photo is None or data is None:
+            return []
+        if photo.decision == "drop":
+            return [Drop(touch_id)]
+        if photo.decision == "save" or now - photo.start >= PIN_WINDOW:
+            photo.decision = "save"
+            return [Save(touch_id, data, taken_at)]
+        photo.held = (data, taken_at)
+        return []
+
+    def tick(self, now: float) -> list[Action]:
+        if not self._locked:
+            return []
+        actions: list[Action] = []
+        if (self._last_input is not None and not self._quiet_sent
+                and now - self._last_input >= QUIET_AFTER):
+            self._quiet_sent = True
+            actions.append(Emit({"state": "quiet"}))
+        for touch_id, photo in self._photos.items():
+            if photo.held and now - photo.start >= PIN_WINDOW:
+                data, taken_at = photo.held
+                photo.held = None
+                photo.decision = "save"
+                actions.append(Save(touch_id, data, taken_at))
+        return actions
+
+    def unlock(self, reason: str, now: float) -> list[Action]:
+        if not self._locked:
+            return []
+        self._locked = False
+        actions: list[Action] = []
+        for touch_id, photo in self._photos.items():
+            if photo.decision is not None:
+                continue
+            drop = reason == "pin" and now - photo.start < PIN_WINDOW
+            photo.decision = "drop" if drop else "save"
+            if photo.held:
+                data, taken_at = photo.held
+                photo.held = None
+                actions.append(Drop(touch_id) if drop else Save(touch_id, data, taken_at))
+        actions.append(Emit({"state": "unfrozen"}))
+        return actions
