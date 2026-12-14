@@ -23,6 +23,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("devices", help="list input devices and which ones a lock grabs")
     sp = sub.add_parser("set-pin", help="set the unlock PIN (run with sudo)")
     sp.add_argument("--config", default=config.DEFAULT_PATH)
+    ph = sub.add_parser("photos", help="list photos taken during locks")
+    ph.add_argument("--photo-dir", default=None, help=argparse.SUPPRESS)
+    c = sub.add_parser("cat", help="show the cat while input is frozen")
+    c.add_argument("--events", default=None, help=argparse.SUPPRESS)
     d = sub.add_parser("daemon", help="run the root daemon (systemd starts this)")
     d.add_argument("--dev", action="store_true", help="cap every lock at 30 s")
     d.add_argument("--config", default=config.DEFAULT_PATH)
@@ -43,6 +47,15 @@ def main(argv: list[str] | None = None) -> int:
 
         print(devices.format_table(devices.discover()))
         return 0
+
+    if command == "photos":
+        return photos(args.photo_dir)
+
+    if command == "cat":
+        from nopaws import catwin
+
+        events = args.events or os.path.join(os.path.dirname(args.socket), "events.sock")
+        return catwin.run(events)
 
     if command == "set-pin":
         return set_pin(args.config)
@@ -101,6 +114,23 @@ def set_pin(path: str) -> int:
     return 0
 
 
+def photos(photo_dir: str | None) -> int:
+    from nopaws import camera
+
+    try:
+        paths = camera.PhotoStore(photo_dir or camera.DEFAULT_PHOTO_DIR).list()
+    except PermissionError:
+        print("nopaws: run this with sudo", file=sys.stderr)
+        return 1
+    if not paths:
+        print("no photos")
+    for path in paths:
+        stamp = os.path.basename(path)[:19]  # YYYY-MM-DD_HH-MM-SS
+        day, _, clock = stamp.partition("_")
+        print(f"{day} {clock.replace('-', ':')}  {path}")
+    return 0
+
+
 def run_daemon(args) -> int:
     from nopaws import camera, daemon
 
@@ -121,6 +151,12 @@ def describe(command: str, reply: dict) -> str:
         state = f"frozen (auto-unlock in {reply['remaining_seconds']} s)"
     else:
         state = "not frozen"
+    touches = reply.get("touches") or 0
+    if touches > 0:
+        when = "this lock" if reply.get("locked") else "the last lock"
+        state += f"\ntouched {touches} times during {when}"
+        for path in reply.get("photos") or []:
+            state += f"\n{path}"
     if command == "lock" and not reply.get("changed"):
         return f"already {state}"
     if command == "unlock" and not reply.get("changed"):
