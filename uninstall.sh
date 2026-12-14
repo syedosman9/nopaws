@@ -10,7 +10,7 @@ rm -f /etc/systemd/system/nopaws.service
 rm -rf /etc/systemd/system/nopaws.service.d
 systemctl daemon-reload
 rm -f /etc/xdg/autostart/nopaws-cat.desktop
-pkill -f "nopaws cat" || true
+pkill -f '^/usr/bin/python3 -I /usr/local/bin/nopaws cat( |$)' || true
 rm -f /usr/local/bin/nopaws
 rm -rf /usr/local/lib/nopaws
 if [ "${1:-}" = "--purge" ]; then
