@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stub", action="store_true", help=argparse.SUPPRESS)
     d.add_argument("--lock-on-start", action="store_true", help=argparse.SUPPRESS)
     d.add_argument("--only-name", help=argparse.SUPPRESS)
+    d.add_argument("--photo-dir", default=None, help=argparse.SUPPRESS)
     return p
 
 
@@ -101,7 +102,7 @@ def set_pin(path: str) -> int:
 
 
 def run_daemon(args) -> int:
-    from nopaws import daemon
+    from nopaws import camera, daemon
 
     return daemon.run(
         config_path=args.config,
@@ -111,6 +112,7 @@ def run_daemon(args) -> int:
         stub=args.stub,
         lock_on_start=args.lock_on_start,
         only_name=args.only_name,
+        photo_dir=args.photo_dir or camera.DEFAULT_PHOTO_DIR,
     )
 
 

@@ -38,7 +38,7 @@ class EventHub:
     def start(self) -> None:
         directory = os.path.dirname(self._path)
         if directory:
-            os.makedirs(directory, exist_ok=True)
+            os.makedirs(directory, mode=0o755, exist_ok=True)
         try:
             os.unlink(self._path)
         except FileNotFoundError:

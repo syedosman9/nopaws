@@ -1,4 +1,5 @@
-"""The root daemon: lock combo watcher, control socket, lock state, watchdog."""
+"""The root daemon: lock combo watcher, control socket, lock state, watchdog,
+and the touch watch (photos, cat events) while frozen."""
 
 import logging
 import os
@@ -9,11 +10,13 @@ from dataclasses import replace
 
 from evdev import ecodes
 
-from nopaws import config, devices, ipc
+from nopaws import camera, config, devices, ipc
 from nopaws.controller import Controller
+from nopaws.events import EventHub
 from nopaws.locker import EvdevLocker, StubLocker
 from nopaws.notify import sd_notify, watchdog_interval
 from nopaws.pin import PinMatcher
+from nopaws.watch import Watch
 from nopaws.watcher import COMBO_NAME, Watcher
 
 log = logging.getLogger(__name__)
@@ -28,6 +31,7 @@ def run(
     stub: bool = False,
     lock_on_start: bool = False,
     only_name: str | None = None,
+    photo_dir: str = camera.DEFAULT_PHOTO_DIR,
 ) -> int:
     cfg = config.load(config_path)
     seconds: float = cfg.lock_seconds(dev)
@@ -39,9 +43,13 @@ def run(
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
 
     matcher: PinMatcher | None = None
+    hub = EventHub(os.path.join(os.path.dirname(socket_path), "events.sock"))
+    watch = Watch(cfg.camera_device, camera.PhotoStore(photo_dir), hub.publish)
 
     def on_event(_dev, event) -> None:
-        # Runs in the locker's reader thread. Key-downs only; never logged.
+        # Runs in the locker's reader thread. Nothing here is logged; watch.input
+        # only queues a timestamp, the matcher sees key-downs only.
+        watch.input(event.type, event.code, event.value)
         if matcher is not None and event.type == ecodes.EV_KEY and event.value == 1:
             matcher.key_down(event.code)
 
@@ -64,7 +72,7 @@ def run(
         on_event=on_event,
         led_mode=lambda: "solid" if matcher is not None and matcher.waiting else "blink",
     )
-    controller = Controller(locker, seconds)
+    controller = Controller(locker, seconds, on_change=watch.lock_changed)
     stop = threading.Event()
 
     lock_request = threading.Lock()  # combo and socket can both ask to lock
@@ -102,7 +110,7 @@ def run(
             changed = controller.unlock("remote")
         else:
             changed = False
-        return {"ok": True, "changed": changed, **controller.status()}
+        return {"ok": True, "changed": changed, **controller.status(), **watch.summary()}
 
     watcher = None if stub else Watcher(discover=discover)
     if watcher:
@@ -111,6 +119,8 @@ def run(
 
     allowed = {0, os.geteuid()}
     server = ipc.Server(socket_path, handle, allowed)
+    hub.start()
+    watch.start()
     server.start()
     log.info(
         "nopaws daemon ready%s, press %s to freeze, locks auto-release after %d s",
@@ -119,18 +129,17 @@ def run(
         seconds,
     )
     sd_notify("READY=1")
-    if lock_on_start:
-        reply = do_lock()
-        if not reply["ok"]:
-            log.error("cannot lock: %s", reply["error"])
-            server.close()
-            return 1
 
     # Main loop. It pings the systemd watchdog every round, so if it hangs,
     # systemd kills us and the kernel releases every grab.
     ping = min(watchdog_interval() or 1.0, 1.0)
-    was_locked = lock_on_start or controller.status()["locked"]
     try:
+        if lock_on_start:
+            reply = do_lock()
+            if not reply["ok"]:
+                log.error("cannot lock: %s", reply["error"])
+                return 1
+        was_locked = lock_on_start or controller.status()["locked"]
         while not stop.is_set():
             fds = watcher.fds() if watcher else []
             if hotplug:
@@ -164,6 +173,8 @@ def run(
     finally:
         sd_notify("STOPPING=1")
         controller.unlock("shutdown")
+        watch.close()
+        hub.close()
         if watcher:
             watcher.close()
         server.close()

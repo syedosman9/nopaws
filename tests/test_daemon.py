@@ -1,7 +1,9 @@
 """End-to-end: run the real daemon (stub locker) and talk to it over the socket."""
 
+import json
 import os
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -19,6 +21,7 @@ def daemon(tmp_path):
         [
             sys.executable, "-m", "nopaws", "--socket", sock, "daemon", "--dev",
             "--config", str(tmp_path / "none.toml"), "--lock-seconds", "1", "--stub",
+            "--photo-dir", str(tmp_path / "photos"),
         ],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
@@ -45,7 +48,7 @@ def cli(sock, *args):
 def test_socket_is_owner_only(daemon):
     _, sock = daemon
     assert stat.S_IMODE(os.stat(sock).st_mode) == 0o600
-    assert stat.S_IMODE(os.stat(os.path.dirname(sock)).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(os.path.dirname(sock)).st_mode) == 0o755
 
 
 def test_lock_status_unlock(daemon):
@@ -66,7 +69,32 @@ def test_timeout_releases(daemon):
     _, sock = daemon
     cli(sock, "lock")
     time.sleep(1.5)
-    assert ipc.request(sock, "status") == {"ok": True, "changed": False, "locked": False}
+    assert ipc.request(sock, "status") == {
+        "ok": True, "changed": False, "locked": False, "touches": 0, "photos": [],
+    }
+
+
+def read_event(s):
+    data = b""
+    while not data.endswith(b"\n"):
+        chunk = s.recv(1)
+        if not chunk:
+            break
+        data += chunk
+    return json.loads(data)
+
+
+def test_event_socket_reports_lock(daemon):
+    _, sock = daemon
+    events = os.path.join(os.path.dirname(sock), "events.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(5)
+        s.connect(events)
+        assert read_event(s) == {"state": "unfrozen"}
+        cli(sock, "lock")
+        assert read_event(s)["state"] == "frozen"
+        assert ipc.request(sock, "status")["touches"] == 0
+        assert read_event(s) == {"state": "unfrozen"}
 
 
 def test_sigterm_unlocks_and_cleans_up(daemon):

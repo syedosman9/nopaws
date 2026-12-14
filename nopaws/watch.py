@@ -1,12 +1,22 @@
-"""Touch detection and intruder-photo decisions while locked (pure logic, no I/O).
+"""Touch detection and intruder-photo decisions while locked.
+
+WatchState is pure logic with no I/O; Watch runs it on its own thread and
+carries out its actions (publish, capture, save).
 
 Only timestamps are recorded. Key codes are never stored or logged.
 """
 
 import logging
+import queue
+import threading
+import time
 from dataclasses import dataclass
+from typing import Callable
 
 from evdev import ecodes as e
+
+from nopaws import camera as camera_mod
+from nopaws.camera import PhotoStore
 
 log = logging.getLogger(__name__)
 
@@ -141,3 +151,164 @@ class WatchState:
                 actions.append(Drop(touch_id) if drop else Save(touch_id, data, taken_at))
         actions.append(Emit({"state": "unfrozen"}))
         return actions
+
+
+_STOP = object()
+TICK = 0.5
+
+
+class Watch:
+    """Runs WatchState on one thread. The entry points only put on a queue.
+
+    `lock_changed` runs inside the controller's state lock and `input` in the
+    locker's reader thread, so neither may block or do I/O.
+    """
+
+    def __init__(
+        self,
+        camera: str | None,
+        store: PhotoStore,
+        publish: Callable[[dict], None],
+        capture: Callable[[str], bytes | None] = camera_mod.capture,
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+    ) -> None:
+        self._camera = camera
+        self._store = store
+        self._publish = publish
+        self._capture = capture
+        self._clock = clock
+        self._wall = wall
+        self._state = WatchState(camera is not None)
+        self._queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._thread: threading.Thread | None = None
+        self._in_flight = 0  # captures whose frame is not back yet (watch thread only)
+        self._summary_lock = threading.Lock()
+        self._touches = 0
+        self._photos: list[str] = []
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="watch", daemon=True)
+        self._thread.start()
+
+    def lock_changed(self, locked: bool, reason: str) -> None:
+        self._queue.put(("lock", locked, reason, self._clock()))
+
+    def input(self, type: int, code: int, value: int) -> None:
+        if is_touch(type, code, value):
+            self._queue.put(("input", self._clock()))  # a timestamp only
+
+    def summary(self) -> dict:
+        """Touches and saved photos of the current or last lock."""
+        with self._summary_lock:
+            return {"touches": self._touches, "photos": list(self._photos)}
+
+    def close(self, timeout: float = 3.0) -> None:
+        """Unlock with "shutdown" if still locked, save what is pending, stop.
+
+        Waits at most `timeout` in all; frames arriving later are lost.
+        """
+        if self._thread is None:
+            return
+        deadline = time.monotonic() + timeout
+        self._queue.put((_STOP, deadline))
+        self._thread.join(max(0.0, deadline - time.monotonic()))
+        if self._thread.is_alive():
+            log.warning("watch did not stop within %.1f s", timeout)
+        self._thread = None
+
+    # the watch thread
+
+    def _run(self) -> None:
+        while True:
+            try:
+                item = self._queue.get(timeout=TICK)
+            except queue.Empty:
+                item = None
+            if item is not None and item[0] is _STOP:
+                self._shutdown(item[1])
+                return
+            try:
+                if item is not None:
+                    self._handle(item)
+                self._execute(self._state.tick(self._clock()))
+            except Exception:
+                log.exception("watch step failed")
+
+    def _shutdown(self, deadline: float) -> None:
+        self._execute(self._state.unlock("shutdown", self._clock()))
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                remaining = deadline - time.monotonic()
+                if self._in_flight <= 0 or remaining <= 0:
+                    break
+                try:
+                    item = self._queue.get(timeout=remaining)
+                except queue.Empty:
+                    break
+            if item[0] == "frame":  # anything else arrived after shutdown
+                try:
+                    self._handle(item)
+                except Exception:
+                    log.exception("watch step failed")
+        if self._in_flight > 0:
+            log.warning("%d photo(s) still being taken at shutdown, lost", self._in_flight)
+
+    def _handle(self, item: tuple) -> None:
+        kind, *args = item
+        if kind == "lock":
+            locked, reason, now = args
+            if locked:
+                with self._summary_lock:
+                    self._touches = 0
+                    self._photos = []
+                self._execute(self._state.lock(now))
+            else:
+                self._execute(self._state.unlock(reason, now))
+        elif kind == "input":
+            before = self._state.touches
+            actions = self._state.input(args[0])
+            if self._state.touches != before:
+                with self._summary_lock:
+                    self._touches = self._state.touches
+                log.info("touched while frozen (touch %d)", self._state.touches)
+            self._execute(actions)
+        elif kind == "frame":
+            touch_id, data, taken_at = args
+            self._in_flight -= 1
+            self._execute(self._state.frame(touch_id, data, taken_at, self._clock()))
+
+    def _execute(self, actions: list[Action]) -> None:
+        for action in actions:
+            try:
+                self._do(action)
+            except Exception:
+                log.exception("watch action %s failed", type(action).__name__)
+
+    def _do(self, action: Action) -> None:
+        if isinstance(action, Emit):
+            self._publish(action.payload)
+        elif isinstance(action, Capture):
+            threading.Thread(
+                target=self._take, args=(action.touch_id,), name="capture", daemon=True,
+            ).start()
+            self._in_flight += 1
+        elif isinstance(action, Save):
+            path = self._store.save(action.data, action.taken_at)
+            with self._summary_lock:
+                self._photos.append(path)
+            log.info("photo saved: %s", path)
+        elif isinstance(action, Drop):
+            log.info("photo dropped (unlocked with PIN)")
+
+    def _take(self, touch_id: int) -> None:
+        """Capture thread: always queues exactly one frame (None on failure)."""
+        data = None
+        try:
+            data = self._capture(self._camera)
+        except Exception:
+            log.exception("camera capture failed")
+        finally:
+            self._queue.put(("frame", touch_id, data, self._wall()))

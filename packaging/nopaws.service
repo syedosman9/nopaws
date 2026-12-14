@@ -14,8 +14,12 @@ TimeoutAbortSec=3
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=5
+# 0755 so the cat helper can reach events.sock; nopaws.sock itself stays 0600.
 RuntimeDirectory=nopaws
-RuntimeDirectoryMode=0700
+RuntimeDirectoryMode=0755
+# Intruder photos in /var/lib/nopaws/photos, root only
+StateDirectory=nopaws
+StateDirectoryMode=0700
 
 # Hardening that still allows reading and grabbing /dev/input
 NoNewPrivileges=yes
