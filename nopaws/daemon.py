@@ -47,11 +47,12 @@ def run(
     watch = Watch(cfg.camera_device, camera.PhotoStore(photo_dir), hub.publish)
 
     def on_event(_dev, event) -> None:
-        # Runs in the locker's reader thread. Nothing here is logged; watch.input
-        # only queues a timestamp, the matcher sees key-downs only.
-        watch.input(event.type, event.code, event.value)
+        # Runs in the locker's reader thread. Nothing here is logged; the
+        # matcher sees key-downs only and goes first (unlocking never waits on
+        # the cat), watch.input only queues a timestamp.
         if matcher is not None and event.type == ecodes.EV_KEY and event.value == 1:
             matcher.key_down(event.code)
+        watch.input(event.type, event.code, event.value)
 
     def unlock_by_pin() -> None:
         # Hand off: unlocking stops the reader thread we are called from.
@@ -119,7 +120,11 @@ def run(
 
     allowed = {0, os.geteuid()}
     server = ipc.Server(socket_path, handle, allowed)
-    hub.start()
+    try:
+        hub.start()
+    except OSError as e:
+        # Only the cat needs it; locking works the same without it.
+        log.error("event socket unavailable, the cat won't show: %s", e)
     watch.start()
     server.start()
     log.info(

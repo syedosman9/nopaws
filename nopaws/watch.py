@@ -82,10 +82,15 @@ class WatchState:
         self._captures = 0
         self._photos: dict[int, _Photo] = {}
 
+    def _emit(self, state: str) -> Emit:
+        # Every locked state carries the camera flag: a cat that connects
+        # mid-lock only sees the last line and must still mention the camera.
+        return Emit({"state": state, "camera": self.camera})
+
     def lock(self, now: float) -> list[Action]:
         self._reset()
         self._locked = True
-        return [Emit({"state": "frozen", "camera": self.camera})]
+        return [self._emit("frozen")]
 
     def input(self, now: float) -> list[Action]:
         if not self._locked:
@@ -96,7 +101,7 @@ class WatchState:
         self._quiet_sent = False
         if new_touch:
             self.touches += 1
-            actions: list[Action] = [Emit({"state": "touched"})]
+            actions: list[Action] = [self._emit("touched")]
             if self.camera and self._captures < MAX_PHOTOS_PER_LOCK:
                 self._captures += 1
                 touch_id = self._next_id
@@ -104,7 +109,7 @@ class WatchState:
                 self._photos[touch_id] = _Photo(now)
                 actions.append(Capture(touch_id))
             return actions
-        return [Emit({"state": "touched"})] if was_quiet else []
+        return [self._emit("touched")] if was_quiet else []
 
     def frame(self, touch_id: int, data: bytes | None, taken_at: float,
               now: float) -> list[Action]:
@@ -126,7 +131,7 @@ class WatchState:
         if (self._last_input is not None and not self._quiet_sent
                 and now - self._last_input >= QUIET_AFTER):
             self._quiet_sent = True
-            actions.append(Emit({"state": "quiet"}))
+            actions.append(self._emit("quiet"))
         for touch_id, photo in self._photos.items():
             if photo.held and now - photo.start >= PIN_WINDOW:
                 data, taken_at = photo.held

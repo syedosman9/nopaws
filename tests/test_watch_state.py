@@ -18,14 +18,14 @@ def test_lock_emits_frozen_with_camera_flag():
 
 def test_first_input_is_a_touch_with_capture():
     w = WatchState(camera=True); w.lock(0)
-    assert w.input(1) == [Emit({"state": "touched"}), Capture(1)]
+    assert w.input(1) == [Emit({"state": "touched", "camera": True}), Capture(1)]
     assert w.input(2) == []                      # same touch, still jumping
     assert w.touches == 1
 
 def test_quiet_then_input_within_gap_jumps_again_without_capture():
     w = WatchState(camera=True); w.lock(0); w.input(1)
-    assert w.tick(7) == [Emit({"state": "quiet"})]
-    assert w.input(20) == [Emit({"state": "touched"})]
+    assert w.tick(7) == [Emit({"state": "quiet", "camera": True})]
+    assert w.input(20) == [Emit({"state": "touched", "camera": True})]
     assert w.touches == 1
 
 def test_input_after_gap_is_new_touch():
@@ -36,12 +36,12 @@ def test_input_after_gap_is_new_touch():
 
 def test_no_capture_when_camera_off():
     w = WatchState(camera=False); w.lock(0)
-    assert w.input(1) == [Emit({"state": "touched"})]
+    assert w.input(1) == [Emit({"state": "touched", "camera": False})]
 
 def test_frame_held_then_saved_after_pin_window():
     w = WatchState(camera=True); w.lock(0); w.input(1)
     assert w.frame(1, b"jpg", 1001.0, 2) == []
-    assert w.tick(30.9) == [Emit({"state": "quiet"})]
+    assert w.tick(30.9) == [Emit({"state": "quiet", "camera": True})]
     assert w.tick(31) == [Save(1, b"jpg", 1001.0)]
 
 def test_pin_unlock_within_window_drops_frame():

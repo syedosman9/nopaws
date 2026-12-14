@@ -7,7 +7,7 @@ from nopaws.camera import PhotoStore
 
 def test_describe_with_touches():
     out = cli.describe("status", {"ok": True, "locked": False, "touches": 2, "photos": ["/p/a.jpg"]})
-    assert "touched 2 times during the last lock" in out
+    assert "touched 2 times during the last lock, 1 photo saved" in out
     assert "/p/a.jpg" in out
 
 
@@ -16,7 +16,16 @@ def test_describe_touches_while_frozen():
         "status",
         {"ok": True, "locked": True, "remaining_seconds": 5, "touches": 1, "photos": []},
     )
-    assert "touched 1 time during this lock" in out
+    assert "touched 1 time during this lock, 0 photos saved" in out
+
+
+def test_describe_counts_photos_plural():
+    out = cli.describe(
+        "status", {"ok": True, "locked": False, "touches": 3, "photos": ["/p/a.jpg", "/p/b.jpg"]},
+    )
+    assert out.splitlines() == [
+        "not frozen", "touched 3 times during the last lock, 2 photos saved", "/p/a.jpg", "/p/b.jpg",
+    ]
 
 
 def test_describe_without_touches_unchanged():

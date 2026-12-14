@@ -57,8 +57,9 @@ class CatModel:
 
     def apply(self, event: dict) -> str:
         state = event.get("state")
-        if state == "frozen":
+        if state == "frozen" or (state in ("touched", "quiet") and "camera" in event):
             self.camera = event.get("camera") is True
+        if state == "frozen":
             self.pose = "peek"
         elif state == "touched":
             self.pose = "jump"
@@ -292,6 +293,8 @@ class _CatWindow:
             self._jump()
         elif state == "quiet" and before == "jump":
             self._quiet()
+        elif state == "quiet" and before == "hidden":
+            self._peek(from_out=True)  # connected mid-lock, after the jump
         elif state == "unfrozen" and before != "hidden":
             self._leave()
         log.debug("event %s: %s -> %s", state, before, pose)

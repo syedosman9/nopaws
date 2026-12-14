@@ -86,6 +86,11 @@ adds them.
   then only says "Hey! Paws off!".
 - The cat only shows while the screen is on. nopaws doesn't change your
   screen blanking.
+- The cat learns the lock state from `/run/nopaws/events.sock`, which any
+  local user can read (it says only frozen, touched, quiet or unfrozen, and
+  whether the camera is on; never keys or photos). It serves up to 16
+  connections, so another local user could take them all and hide your cat,
+  but nothing on that socket can affect the lock.
 
 ## Privacy
 

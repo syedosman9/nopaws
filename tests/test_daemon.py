@@ -169,3 +169,36 @@ def test_lock_allowed_with_pin(tmp_path):
         proc.terminate()
         out = proc.communicate(timeout=5)[0]
     assert "4719" not in out
+
+
+def test_daemon_runs_without_event_socket(tmp_path):
+    # A directory squats on events.sock, so the hub cannot bind: the cat
+    # won't show, but locking must work exactly as before.
+    run = tmp_path / "run"
+    (run / "events.sock").mkdir(parents=True)
+    (run / "events.sock" / "keep").write_text("")
+    sock = str(run / "nopaws.sock")
+    proc = subprocess.Popen(
+        [
+            sys.executable, "-m", "nopaws", "--socket", sock, "daemon", "--dev",
+            "--config", str(tmp_path / "none.toml"), "--lock-seconds", "1", "--stub",
+            "--photo-dir", str(tmp_path / "photos"),
+        ],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        for _ in range(50):
+            if os.path.exists(sock) or proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        assert proc.poll() is None, proc.communicate()[0]
+        assert "frozen" in cli(sock, "lock").stdout
+        assert ipc.request(sock, "status")["locked"] is True
+        assert cli(sock, "unlock").stdout.strip() == "not frozen"
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        out = proc.communicate(timeout=5)[0]
+    assert proc.returncode == 0, out
+    assert "event socket unavailable, the cat won't show" in out
+    assert (run / "events.sock" / "keep").exists()

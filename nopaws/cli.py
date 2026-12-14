@@ -154,8 +154,12 @@ def describe(command: str, reply: dict) -> str:
     touches = reply.get("touches") or 0
     if touches > 0:
         when = "this lock" if reply.get("locked") else "the last lock"
-        state += f"\ntouched {touches} {'time' if touches == 1 else 'times'} during {when}"
-        for path in reply.get("photos") or []:
+        photos = reply.get("photos") or []
+        state += (
+            f"\ntouched {touches} {'time' if touches == 1 else 'times'} during {when}, "
+            f"{len(photos)} {'photo' if len(photos) == 1 else 'photos'} saved"
+        )
+        for path in photos:
             state += f"\n{path}"
     if command == "lock" and not reply.get("changed"):
         return f"already {state}"

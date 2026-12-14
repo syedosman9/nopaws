@@ -44,9 +44,13 @@ class EventHub:
         except FileNotFoundError:
             pass
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
-        sock.bind(self._path)
-        os.chmod(self._path, 0o666)
-        sock.listen(MAX_CLIENTS * 2)
+        try:
+            sock.bind(self._path)
+            os.chmod(self._path, 0o666)
+            sock.listen(MAX_CLIENTS * 2)
+        except OSError:
+            sock.close()
+            raise
         self._sock = sock
         self._thread = threading.Thread(target=self._serve, name="events", daemon=True)
         self._thread.start()
@@ -78,10 +82,11 @@ class EventHub:
             for client in self._clients:
                 client.close()
             self._clients.clear()
-        try:
-            os.unlink(self._path)
-        except FileNotFoundError:
-            pass
+        if sock is not None:
+            try:
+                os.unlink(self._path)
+            except OSError:
+                pass
 
     def _serve(self) -> None:
         sock = self._sock
@@ -123,6 +128,8 @@ class EventHub:
                 for client, pending in list(self._clients.items()):
                     if pending:
                         self._queue(client, b"")
+            if self._sock is None:
+                return  # closed while we slept or flushed; _wake may be clear
 
     def _queue(self, client: socket.socket, data: bytes) -> None:
         """Send as much as the client takes now, queue the rest. Lock held."""

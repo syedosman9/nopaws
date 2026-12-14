@@ -166,3 +166,57 @@ def test_flusher_idle_until_pending_and_close_is_prompt(tmp_path):
     start = time.monotonic()
     h.close()
     assert time.monotonic() - start < 1.0
+
+
+def test_late_client_after_touch_learns_camera(hub):
+    from nopaws.watch import WatchState
+
+    w = WatchState(camera=True)
+    for action in w.lock(0) + w.input(1):
+        if hasattr(action, "payload"):
+            hub.publish(action.payload)
+    with connect(hub) as c:
+        assert read_line(c) == {"state": "touched", "camera": True}
+
+
+def test_close_while_flusher_flushes_does_not_stall(tmp_path, monkeypatch):
+    # close() lands while the flusher sleeps; the flush then empties every
+    # queue, so nothing re-sets _wake: the flusher must still notice the close.
+    monkeypatch.setattr(events, "FLUSH_INTERVAL", 0.3)
+    h = EventHub(str(tmp_path / "ev.sock"))
+    h.start()
+    c = connect(h)
+    c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    read_line(c)
+    while True:  # stall the reader until bytes are queued in the hub
+        h.publish({"pad": "x" * 1000})
+        with h._lock:
+            if any(h._clients.values()):
+                break
+
+    def drain():  # the reader wakes up and takes everything
+        try:
+            while c.recv(65536):
+                pass
+        except OSError:
+            pass
+
+    threading.Thread(target=drain, daemon=True).start()
+    flusher = h._flusher
+    start = time.monotonic()
+    h.close()
+    assert time.monotonic() - start < 0.5
+    assert not flusher.is_alive()
+    c.close()
+
+
+def test_failed_start_leaves_a_harmless_hub(tmp_path):
+    squat = tmp_path / "ev.sock"
+    squat.mkdir()
+    h = EventHub(str(squat))
+    with pytest.raises(OSError):
+        h.start()
+    h.publish({"state": "frozen", "camera": True})
+    h.close()
+    h.close()
+    assert squat.is_dir()

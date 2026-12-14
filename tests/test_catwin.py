@@ -37,6 +37,28 @@ def test_model_starts_hidden_and_remembers_camera():
     assert m.camera is False
 
 
+def test_model_touched_while_hidden_jumps_and_takes_camera():
+    # a cat that connects mid-lock only sees the last line
+    m = CatModel()
+    assert m.apply({"state": "touched", "camera": True}) == "jump"
+    assert m.camera is True
+
+
+def test_model_quiet_while_hidden_peeks_and_takes_camera():
+    m = CatModel()
+    assert m.apply({"state": "quiet", "camera": True}) == "peek"
+    assert m.camera is True
+    m.apply({"state": "touched", "camera": False})
+    assert m.camera is False
+
+
+def test_model_keeps_camera_when_payload_has_none():
+    m = CatModel()
+    m.apply({"state": "frozen", "camera": True})
+    m.apply({"state": "touched"})
+    assert m.camera is True
+
+
 def test_model_ignores_unknown_and_malformed_events():
     m = CatModel()
     m.apply({"state": "frozen"})
