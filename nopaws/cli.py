@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         from nopaws import catwin
 
         events = args.events or os.path.join(os.path.dirname(args.socket), "events.sock")
-        return catwin.run(events)
+        return catwin.main(events)
 
     if command == "set-pin":
         return set_pin(args.config)
@@ -154,7 +154,7 @@ def describe(command: str, reply: dict) -> str:
     touches = reply.get("touches") or 0
     if touches > 0:
         when = "this lock" if reply.get("locked") else "the last lock"
-        state += f"\ntouched {touches} times during {when}"
+        state += f"\ntouched {touches} {'time' if touches == 1 else 'times'} during {when}"
         for path in reply.get("photos") or []:
             state += f"\n{path}"
     if command == "lock" and not reply.get("changed"):

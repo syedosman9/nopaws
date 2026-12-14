@@ -1,4 +1,5 @@
-import os
+import sys
+import types
 
 from nopaws import cli
 from nopaws.camera import PhotoStore
@@ -15,7 +16,7 @@ def test_describe_touches_while_frozen():
         "status",
         {"ok": True, "locked": True, "remaining_seconds": 5, "touches": 1, "photos": []},
     )
-    assert "touched 1 times during this lock" in out
+    assert "touched 1 time during this lock" in out
 
 
 def test_describe_without_touches_unchanged():
@@ -50,3 +51,13 @@ def test_photos_permission_error(tmp_path, capsys, monkeypatch):
 def test_cat_registered():
     args = cli.build_parser().parse_args(["--socket", "/x/y/nopaws.sock", "cat"])
     assert args.command == "cat"
+
+
+def test_cat_calls_catwin_main(monkeypatch):
+    seen = []
+    fake = types.ModuleType("nopaws.catwin")
+    fake.main = lambda events: seen.append(events) or 3
+    monkeypatch.setitem(sys.modules, "nopaws.catwin", fake)
+    monkeypatch.setattr("nopaws.catwin", fake, raising=False)
+    assert cli.main(["cat", "--events", "/x/e.sock"]) == 3
+    assert seen == ["/x/e.sock"]
