@@ -2,12 +2,28 @@
 
 import logging
 import os
+import signal
 import subprocess
 import time
 
 log = logging.getLogger(__name__)
 
 DEFAULT_PHOTO_DIR = "/var/lib/nopaws/photos"
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """SIGKILL the whole process group, then reap without blocking on pipes."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        proc.kill()
+    for pipe in (proc.stdout, proc.stderr):
+        if pipe:
+            pipe.close()
+    try:
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def capture(device: str, timeout: float = 5.0, ffmpeg: str = "ffmpeg") -> bytes | None:
@@ -18,23 +34,31 @@ def capture(device: str, timeout: float = 5.0, ffmpeg: str = "ffmpeg") -> bytes 
         "-f", "image2pipe", "-vcodec", "mjpeg", "-",
     ]
     try:
-        proc = subprocess.run(
-            cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=True,
         )
-    except subprocess.TimeoutExpired:
-        log.warning("camera failed: timed out after %ss", timeout)
-        return None
     except Exception as exc:
         log.warning("camera failed: %s", exc)
         return None
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        log.warning("camera failed: timed out after %ss", timeout)
+        return None
+    except Exception as exc:
+        _kill_group(proc)
+        log.warning("camera failed: %s", exc)
+        return None
     if proc.returncode != 0:
-        err = proc.stderr.decode(errors="replace").strip()[:200]
+        err = err.decode(errors="replace").strip()[:200]
         log.warning("camera failed: exit %d %s", proc.returncode, err)
         return None
-    if not proc.stdout:
+    if not out:
         log.warning("camera failed: empty output")
         return None
-    return proc.stdout
+    return out
 
 
 def _order(path: str) -> tuple[str, int]:
@@ -65,8 +89,15 @@ class PhotoStore:
                 break
             except FileExistsError:
                 n += 1
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+        except BaseException:
+            os.close(fd)
+            os.unlink(path)
+            raise
+        os.close(fd)
         self._prune()
         return path
 
