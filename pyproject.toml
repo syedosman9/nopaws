@@ -24,3 +24,6 @@ version = { attr = "nopaws.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["nopaws*"]
+
+[tool.setuptools.package-data]
+nopaws = ["art/*.webp"]
