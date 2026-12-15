@@ -3,10 +3,10 @@
 WatchState is pure logic with no I/O; Watch runs it on its own thread and
 carries out its actions (publish, capture, save).
 
-A touch's photo is thrown away only if that touch was nothing but PIN typing
-and ended with the correct PIN; anything else (mouse, other keys, a wrong PIN)
-keeps it. Only timestamps and "was it a PIN key" are recorded; key codes are
-never stored or logged.
+PIN keys (digits, Enter, Backspace, Esc) never take a photo, so typing the
+right PIN never turns the camera on. Anything else (mouse, touchpad, another
+key) or a wrong PIN takes the touch's photo. Only timestamps and "was it a PIN
+key" are recorded; key codes are never stored or logged.
 """
 
 import logging
@@ -53,21 +53,7 @@ class Save:
     taken_at: float
 
 
-@dataclass(frozen=True)
-class Drop:
-    touch_id: int
-
-
-Action = Emit | Capture | Save | Drop
-
-
-class _Photo:
-    """A requested capture: in flight, held, or decided ('save' or 'drop')."""
-
-    def __init__(self, start: float):
-        self.start = start
-        self.decision: str | None = None
-        self.held: tuple[bytes, float] | None = None
+Action = Emit | Capture | Save
 
 
 class WatchState:
@@ -76,6 +62,7 @@ class WatchState:
         self.touches = 0
         self._locked = False
         self._next_id = 1
+        self._requested: set[int] = set()
         self._reset()
 
     def _reset(self) -> None:
@@ -83,94 +70,77 @@ class WatchState:
         self._last_input: float | None = None
         self._quiet_sent = False
         self._captures = 0
-        self._photos: dict[int, _Photo] = {}
+        self._shot = False  # the current touch already has its photo
 
     def _emit(self, state: str) -> Emit:
         # Every locked state carries the camera flag: a cat that connects
         # mid-lock only sees the last line and must still mention the camera.
         return Emit({"state": state, "camera": self.camera})
 
+    def _touched(self) -> Emit:
+        # For "touched" the flag says whether this touch is being photographed.
+        return Emit({"state": "touched", "camera": self._shot})
+
+    def _shoot(self) -> list[Action]:
+        """Take the current touch's photo, at most once per touch."""
+        if self._shot or not self.camera or self._captures >= MAX_PHOTOS_PER_LOCK:
+            return []
+        self._shot = True
+        self._captures += 1
+        touch_id = self._next_id
+        self._next_id += 1
+        self._requested.add(touch_id)
+        return [Capture(touch_id)]
+
     def lock(self, now: float) -> list[Action]:
         self._reset()
         self._locked = True
         return [self._emit("frozen")]
 
-    def _keep_all(self) -> list[Action]:
-        """Someone other than a PIN typist is here: keep every undecided photo."""
-        actions: list[Action] = []
-        for touch_id, photo in self._photos.items():
-            if photo.decision is None:
-                photo.decision = "save"
-                if photo.held:
-                    data, taken_at = photo.held
-                    photo.held = None
-                    actions.append(Save(touch_id, data, taken_at))
-        return actions
-
-    def wrong_pin(self, now: float) -> list[Action]:
-        return self._keep_all() if self._locked else []
-
     def input(self, now: float, pin_key: bool = False) -> list[Action]:
+        """PIN keys never take a photo; anything else takes the touch's photo."""
         if not self._locked:
             return []
-        keep = [] if pin_key else self._keep_all()
         new_touch = self._last_input is None or now - self._last_input >= TOUCH_GAP
         self._last_input = now
         was_quiet = self._quiet_sent
         self._quiet_sent = False
         if new_touch:
             self.touches += 1
-            actions: list[Action] = [self._emit("touched")]
-            if self.camera and self._captures < MAX_PHOTOS_PER_LOCK:
-                self._captures += 1
-                touch_id = self._next_id
-                self._next_id += 1
-                photo = _Photo(now)
-                if not pin_key:
-                    photo.decision = "save"
-                self._photos[touch_id] = photo
-                actions.append(Capture(touch_id))
-            return keep + actions
-        return keep + ([self._emit("touched")] if was_quiet else [])
+            self._shot = False
+        shot = [] if pin_key else self._shoot()
+        if new_touch or was_quiet or shot:
+            return [self._touched(), *shot]
+        return []
+
+    def wrong_pin(self, now: float) -> list[Action]:
+        """A wrong PIN was entered: take the touch's photo if not yet taken."""
+        if not self._locked:
+            return []
+        shot = self._shoot()
+        return [self._touched(), *shot] if shot else []
 
     def frame(self, touch_id: int, data: bytes | None, taken_at: float,
               now: float) -> list[Action]:
-        photo = self._photos.get(touch_id)
-        if photo is None or data is None:
+        if touch_id not in self._requested:
             return []
-        if photo.decision == "drop":
-            return [Drop(touch_id)]
-        if photo.decision == "save":
-            return [Save(touch_id, data, taken_at)]
-        photo.held = (data, taken_at)
-        return []
+        self._requested.discard(touch_id)
+        return [Save(touch_id, data, taken_at)] if data is not None else []
 
     def tick(self, now: float) -> list[Action]:
         if not self._locked:
             return []
-        actions: list[Action] = []
         if (self._last_input is not None and not self._quiet_sent
                 and now - self._last_input >= QUIET_AFTER):
             self._quiet_sent = True
-            actions.append(self._emit("quiet"))
-        return actions
+            return [self._emit("quiet")]
+        return []
 
     def unlock(self, reason: str, now: float) -> list[Action]:
         if not self._locked:
             return []
         self._locked = False
-        actions: list[Action] = []
-        for touch_id, photo in self._photos.items():
-            if photo.decision is not None:
-                continue
-            drop = reason == "pin"
-            photo.decision = "drop" if drop else "save"
-            if photo.held:
-                data, taken_at = photo.held
-                photo.held = None
-                actions.append(Drop(touch_id) if drop else Save(touch_id, data, taken_at))
-        actions.append(Emit({"state": "unfrozen"}))
-        return actions
+        return [Emit({"state": "unfrozen"})]
 
 
 _STOP = object()
@@ -326,8 +296,6 @@ class Watch:
             with self._summary_lock:
                 self._photos.append(path)
             log.info("photo saved: %s", path)
-        elif isinstance(action, Drop):
-            log.info("photo dropped (unlocked with PIN)")
 
     def _take(self, touch_id: int) -> None:
         """Capture thread: always queues exactly one frame (None on failure)."""

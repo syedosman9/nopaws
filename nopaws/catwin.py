@@ -296,6 +296,8 @@ class _CatWindow:
             self._peek(from_out=True)
         elif state == "touched" and before != "jump":
             self._jump()
+        elif state == "touched":
+            self.win.queue_draw()  # the bubble may now mention the camera
         elif state == "quiet" and before == "jump":
             self._quiet()
         elif state == "quiet" and before == "hidden":

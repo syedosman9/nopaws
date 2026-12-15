@@ -78,19 +78,18 @@ def test_mouse_motion_saves(make):
     assert wait_for(lambda: len(w.summary()["photos"]) == 1)
 
 
-def test_pin_unlock_after_pin_keys_saves_nothing(make):
-    w, clock, published, store = make()
+def test_pin_keys_never_take_a_photo(make):
+    taken = []
+    w, clock, published, store = make(capture=lambda d: taken.append(d) or b"jpeg")
     w.lock_changed(True, "lock")
     for code in (e.KEY_1, e.KEY_BACKSPACE, e.KEY_KP2, e.KEY_ESC, e.KEY_ENTER):
         w.input(e.EV_KEY, code, 1)
     assert wait_for(lambda: "touched" in states(published))
-    time.sleep(0.2)
-    clock.now = 120.0
     w.lock_changed(False, "pin")
     assert wait_for(lambda: "unfrozen" in states(published))
-    time.sleep(0.1)
-    assert store.list() == []
-    assert w.summary()["photos"] == []
+    time.sleep(0.2)
+    assert taken == [] and store.list() == []
+    assert [p["camera"] for p in published if p["state"] == "touched"] == [False]
 
 
 def test_wrong_pin_saves(make):

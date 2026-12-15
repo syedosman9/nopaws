@@ -78,12 +78,10 @@ The cat starts with your desktop session (log out and in after installing, or
 run `nopaws cat &`). It needs `ffmpeg` and GTK 3 for Python; on Debian and
 Ubuntu the installer adds them.
 
-- **PIN rule:** a photo is taken on each touch. It is thrown away only if
-  that touch was nothing but PIN typing (digits, Backspace, Esc, Enter) and
-  ended with the correct PIN, so unlocking doesn't photograph you, however
-  long it takes. Anything else keeps the photo: the mouse or touchpad, any
-  other key, or a wrong PIN. If you bump the touchpad or mistype, your own
-  photo may be kept; delete it with sudo.
+- **PIN rule:** typing your PIN (digits, Backspace, Esc, Enter) never turns
+  the camera on; the cat just says "Hey! Paws off!". A photo is taken as soon
+  as someone moves the mouse or touchpad, presses any other key, or enters a
+  wrong PIN, and the cat then says so. One photo per touch.
 - **See photos:** `sudo nopaws photos`, or `sudo nopaws status`. They are in
   `/var/lib/nopaws/photos`.
 - **No photos:** set `camera = "off"` in `/etc/nopaws/config.toml`. The cat
