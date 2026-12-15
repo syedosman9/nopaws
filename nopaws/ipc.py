@@ -40,7 +40,7 @@ class Server:
     def start(self) -> None:
         directory = os.path.dirname(self._path)
         if directory:
-            os.makedirs(directory, mode=0o700, exist_ok=True)
+            os.makedirs(directory, mode=0o755, exist_ok=True)  # events.sock lives here too
         try:
             os.unlink(self._path)
         except FileNotFoundError:

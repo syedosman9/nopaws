@@ -10,6 +10,7 @@ DEFAULT_PATH = "/etc/nopaws/config.toml"
 DEFAULT_TIMEOUT_MINUTES = 30
 MAX_TIMEOUT_MINUTES = 240  # there is deliberately no "never"
 DEV_CAP_SECONDS = 30
+DEFAULT_CAMERA = "/dev/video0"
 
 
 class ConfigError(Exception):
@@ -20,6 +21,11 @@ class ConfigError(Exception):
 class Config:
     timeout_minutes: int = DEFAULT_TIMEOUT_MINUTES
     unlock_pin_hash: str | None = None
+    camera: str = DEFAULT_CAMERA
+
+    @property
+    def camera_device(self) -> str | None:
+        return None if self.camera == "off" else self.camera
 
     def lock_seconds(self, dev: bool) -> int:
         seconds = self.timeout_minutes * 60
@@ -51,7 +57,11 @@ def load(path: str = DEFAULT_PATH) -> Config:
         not isinstance(pin_hash, str) or not pin_mod.is_valid_hash(pin_hash)
     ):
         raise ConfigError(f"{path}: unlock_pin_hash is not valid, run: sudo nopaws set-pin")
-    return Config(timeout_minutes=timeout, unlock_pin_hash=pin_hash)
+
+    camera = data.get("camera", DEFAULT_CAMERA)
+    if not isinstance(camera, str) or not (camera == "off" or camera.startswith("/dev/")):
+        raise ConfigError(f'{path}: camera must be "off" or a device path like /dev/video0')
+    return Config(timeout_minutes=timeout, unlock_pin_hash=pin_hash, camera=camera)
 
 
 def save(cfg: Config, path: str = DEFAULT_PATH) -> None:
@@ -59,6 +69,7 @@ def save(cfg: Config, path: str = DEFAULT_PATH) -> None:
     lines = [
         "# nopaws config. Set the PIN with: sudo nopaws set-pin",
         f"timeout_minutes = {cfg.timeout_minutes}",
+        f'camera = "{cfg.camera}"',
     ]
     if cfg.unlock_pin_hash:
         lines.append(f'unlock_pin_hash = "{cfg.unlock_pin_hash}"')

@@ -107,3 +107,37 @@ def test_kernel_backstop_kills_a_hung_process():
     assert proc.returncode == -14  # killed by SIGALRM
     assert time.monotonic() - start < 5
 
+
+
+def test_on_change_called_on_lock_and_unlock():
+    calls = []
+    c = Controller(
+        StubLocker(), 30.0, use_kernel_backstop=False, die=fake_die,
+        on_change=lambda locked, reason: calls.append((locked, reason)),
+    )
+    c.lock()
+    c.unlock("pin")
+    assert calls == [(True, "lock"), (False, "pin")]
+
+
+def test_on_change_called_on_timeout():
+    calls = []
+    c = Controller(
+        StubLocker(), 0.2, use_kernel_backstop=False, die=fake_die,
+        on_change=lambda locked, reason: calls.append((locked, reason)),
+    )
+    c.lock()
+    time.sleep(0.6)
+    assert calls == [(True, "lock"), (False, "timeout")]
+
+
+def test_on_change_error_does_not_break_unlock():
+    def boom(locked, reason):
+        raise RuntimeError("hook")
+
+    c = Controller(
+        StubLocker(), 30.0, use_kernel_backstop=False, die=fake_die, on_change=boom
+    )
+    assert c.lock() is True
+    assert c.unlock("pin") is True
+    assert c.status()["locked"] is False

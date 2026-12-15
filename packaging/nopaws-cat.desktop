@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=nopaws cat
+Exec=env GDK_BACKEND=x11 /usr/local/bin/nopaws cat
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

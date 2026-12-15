@@ -71,3 +71,26 @@ def test_set_pin_cli_mismatch(tmp_path, monkeypatch):
     path = str(tmp_path / "config.toml")
     assert cli.main(["set-pin", "--config", path]) == 1
     assert config.load(path).unlock_pin_hash is None
+
+
+def test_camera_default():
+    assert config.Config().camera_device == "/dev/video0"
+
+
+def test_camera_off(tmp_path):
+    cfg = config.load(write(tmp_path, 'camera = "off"\n'))
+    assert cfg.camera_device is None
+
+
+@pytest.mark.parametrize("value", ['"video0"', "5", "true"])
+def test_camera_invalid(tmp_path, value):
+    with pytest.raises(config.ConfigError, match="camera"):
+        config.load(write(tmp_path, f"camera = {value}\n"))
+
+
+def test_save_keeps_camera(tmp_path):
+    path = str(tmp_path / "config.toml")
+    config.save(config.Config(camera="off").with_pin("1234"), path)
+    cfg = config.load(path)
+    assert cfg.camera == "off" and cfg.camera_device is None
+    assert cfg.unlock_pin_hash

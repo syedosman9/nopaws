@@ -66,6 +66,32 @@ If something goes wrong:
    and input comes back.
 4. Last resort: hold the power button for about 10 seconds.
 
+## The watch cat
+
+While frozen, a small cat peeks from the top-right corner of your screen. If
+someone touches the keyboard or mouse, it jumps out and says "Hey! Paws off!
+📸 Smile, you're on camera." and nopaws takes one webcam photo per touch.
+
+The cat starts with your desktop session (log out and in after installing, or
+run `nopaws cat &`). It needs `ffmpeg` and GTK 3 for Python; the installer
+adds them.
+
+- **PIN rule:** a photo is taken on each touch, but it is only kept if the
+  correct PIN does not unlock within 30 seconds of that touch. Typing your own
+  PIN doesn't photograph you. If you mistype and take longer than 30 seconds,
+  your photo may be kept; delete it with sudo.
+- **See photos:** `sudo nopaws photos`, or `sudo nopaws status`. They are in
+  `/var/lib/nopaws/photos`.
+- **No photos:** set `camera = "off"` in `/etc/nopaws/config.toml`. The cat
+  then only says "Hey! Paws off!".
+- The cat only shows while the screen is on. nopaws doesn't change your
+  screen blanking.
+- The cat learns the lock state from `/run/nopaws/events.sock`, which any
+  local user can read (it says only frozen, touched, quiet or unfrozen, and
+  whether the camera is on; never keys or photos). It serves up to 16
+  connections, so another local user could take them all and hide your cat,
+  but nothing on that socket can affect the lock.
+
 ## Privacy
 
 nopaws never logs or stores the keys you type. The PIN is kept only as a
@@ -73,10 +99,14 @@ salted scrypt hash in `/etc/nopaws/config.toml`, readable by root only. The
 journal (`journalctl -u nopaws`) records locks, unlocks, wrong tries and
 timeouts, nothing more.
 
+Photos from the watch cat are readable by root only and never leave the
+laptop. You are always told about the camera: the cat says so every time. There
+is no secret mode.
+
 ## Uninstall
 
 ```sh
-sudo ./uninstall.sh          # keeps your PIN and settings
+sudo ./uninstall.sh          # keeps your PIN, settings and photos
 sudo ./uninstall.sh --purge  # removes them too
 ```
 
