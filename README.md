@@ -78,10 +78,12 @@ The cat starts with your desktop session (log out and in after installing, or
 run `nopaws cat &`). It needs `ffmpeg` and GTK 3 for Python; on Debian and
 Ubuntu the installer adds them.
 
-- **PIN rule:** a photo is taken on each touch, but it is only kept if the
-  correct PIN does not unlock within 30 seconds of that touch. Typing your own
-  PIN doesn't photograph you. If you mistype and take longer than 30 seconds,
-  your photo may be kept; delete it with sudo.
+- **PIN rule:** a photo is taken on each touch. It is thrown away only if
+  that touch was nothing but PIN typing (digits, Backspace, Esc, Enter) and
+  ended with the correct PIN, so unlocking doesn't photograph you, however
+  long it takes. Anything else keeps the photo: the mouse or touchpad, any
+  other key, or a wrong PIN. If you bump the touchpad or mistype, your own
+  photo may be kept; delete it with sudo.
 - **See photos:** `sudo nopaws photos`, or `sudo nopaws status`. They are in
   `/var/lib/nopaws/photos`.
 - **No photos:** set `camera = "off"` in `/etc/nopaws/config.toml`. The cat

@@ -38,31 +38,58 @@ def test_no_capture_when_camera_off():
     w = WatchState(camera=False); w.lock(0)
     assert w.input(1) == [Emit({"state": "touched", "camera": False})]
 
-def test_frame_held_then_saved_after_pin_window():
-    w = WatchState(camera=True); w.lock(0); w.input(1)
+def test_pin_keys_hold_frame_until_unlock():
+    w = WatchState(camera=True); w.lock(0); w.input(1, pin_key=True)
     assert w.frame(1, b"jpg", 1001.0, 2) == []
-    assert w.tick(30.9) == [Emit({"state": "quiet", "camera": True})]
-    assert w.tick(31) == [Save(1, b"jpg", 1001.0)]
+    assert w.tick(500) == [Emit({"state": "quiet", "camera": True})]   # no timer
 
-def test_pin_unlock_within_window_drops_frame():
-    w = WatchState(camera=True); w.lock(0); w.input(1); w.frame(1, b"jpg", 1001.0, 2)
-    assert w.unlock("pin", 10) == [Drop(1), Emit({"state": "unfrozen"})]
+def test_pin_unlock_after_only_pin_keys_drops_frame_however_long():
+    w = WatchState(camera=True); w.lock(0); w.input(1, pin_key=True)
+    w.frame(1, b"jpg", 1001.0, 2); w.input(80, pin_key=True)
+    assert w.unlock("pin", 300) == [Drop(1), Emit({"state": "unfrozen"})]
 
 def test_frame_after_pin_unlock_is_dropped():
-    w = WatchState(camera=True); w.lock(0); w.input(1)
+    w = WatchState(camera=True); w.lock(0); w.input(1, pin_key=True)
     w.unlock("pin", 5)
     assert w.frame(1, b"jpg", 1001.0, 6) == [Drop(1)]
 
+def test_non_pin_input_saves_at_once():
+    w = WatchState(camera=True); w.lock(0)
+    w.input(1, pin_key=False)
+    assert w.frame(1, b"jpg", 1001.0, 2) == [Save(1, b"jpg", 1001.0)]
+    assert w.unlock("pin", 3) == [Emit({"state": "unfrozen"})]
+
+def test_non_pin_input_later_in_touch_saves_held_frame():
+    w = WatchState(camera=True); w.lock(0); w.input(1, pin_key=True)
+    w.frame(1, b"jpg", 1001.0, 2)
+    assert w.input(3, pin_key=False) == [Save(1, b"jpg", 1001.0)]
+    assert w.unlock("pin", 4) == [Emit({"state": "unfrozen"})]
+
+def test_wrong_pin_saves():
+    w = WatchState(camera=True); w.lock(0); w.input(1, pin_key=True)
+    w.frame(1, b"jpg", 1001.0, 2)
+    assert w.wrong_pin(3) == [Save(1, b"jpg", 1001.0)]
+    assert w.unlock("pin", 9) == [Emit({"state": "unfrozen"})]
+
+def test_wrong_pin_before_frame_saves_frame_when_it_arrives():
+    w = WatchState(camera=True); w.lock(0); w.input(1, pin_key=True)
+    assert w.wrong_pin(2) == []
+    w.unlock("pin", 3)
+    assert w.frame(1, b"jpg", 1001.0, 4) == [Save(1, b"jpg", 1001.0)]
+
 def test_timeout_unlock_saves_held_and_late_frames():
-    w = WatchState(camera=True); w.lock(0); w.input(1); w.frame(1, b"a", 1001.0, 2)
-    w.tick(7); w.input(40)                       # touch 2, frame in flight
+    w = WatchState(camera=True); w.lock(0); w.input(1, pin_key=True); w.frame(1, b"a", 1001.0, 2)
+    w.tick(7); w.input(40, pin_key=True)         # touch 2, frame in flight
     assert kinds(w.unlock("timeout", 41)) == ["Save", "Emit"]
     assert w.frame(2, b"b", 1040.0, 42) == [Save(2, b"b", 1040.0)]
 
-def test_pin_unlock_keeps_earlier_touch():
+def test_pin_unlock_keeps_earlier_intruder_touch():
     w = WatchState(camera=True); w.lock(0); w.input(1); w.frame(1, b"a", 1001.0, 2)
-    w.tick(7); w.input(600); w.frame(2, b"me", 1600.0, 601)
-    assert w.unlock("pin", 605) == [Save(1, b"a", 1001.0), Drop(2), Emit({"state": "unfrozen"})]
+    w.tick(7); w.input(600, pin_key=True); w.frame(2, b"me", 1600.0, 601)
+    assert w.unlock("pin", 605) == [Drop(2), Emit({"state": "unfrozen"})]
+
+def test_wrong_pin_while_unlocked_is_ignored():
+    assert WatchState(camera=True).wrong_pin(1) == []
 
 def test_failed_capture_produces_nothing():
     w = WatchState(camera=True); w.lock(0); w.input(1)

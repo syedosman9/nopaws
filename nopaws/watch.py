@@ -3,7 +3,10 @@
 WatchState is pure logic with no I/O; Watch runs it on its own thread and
 carries out its actions (publish, capture, save).
 
-Only timestamps are recorded. Key codes are never stored or logged.
+A touch's photo is thrown away only if that touch was nothing but PIN typing
+and ended with the correct PIN; anything else (mouse, other keys, a wrong PIN)
+keeps it. Only timestamps and "was it a PIN key" are recorded; key codes are
+never stored or logged.
 """
 
 import logging
@@ -17,12 +20,12 @@ from evdev import ecodes as e
 
 from nopaws import camera as camera_mod
 from nopaws.camera import PhotoStore
+from nopaws.pin import is_pin_key
 
 log = logging.getLogger(__name__)
 
 TOUCH_GAP = 30.0
 QUIET_AFTER = 5.0
-PIN_WINDOW = 30.0
 MAX_PHOTOS_PER_LOCK = 10
 
 
@@ -92,9 +95,25 @@ class WatchState:
         self._locked = True
         return [self._emit("frozen")]
 
-    def input(self, now: float) -> list[Action]:
+    def _keep_all(self) -> list[Action]:
+        """Someone other than a PIN typist is here: keep every undecided photo."""
+        actions: list[Action] = []
+        for touch_id, photo in self._photos.items():
+            if photo.decision is None:
+                photo.decision = "save"
+                if photo.held:
+                    data, taken_at = photo.held
+                    photo.held = None
+                    actions.append(Save(touch_id, data, taken_at))
+        return actions
+
+    def wrong_pin(self, now: float) -> list[Action]:
+        return self._keep_all() if self._locked else []
+
+    def input(self, now: float, pin_key: bool = False) -> list[Action]:
         if not self._locked:
             return []
+        keep = [] if pin_key else self._keep_all()
         new_touch = self._last_input is None or now - self._last_input >= TOUCH_GAP
         self._last_input = now
         was_quiet = self._quiet_sent
@@ -106,10 +125,13 @@ class WatchState:
                 self._captures += 1
                 touch_id = self._next_id
                 self._next_id += 1
-                self._photos[touch_id] = _Photo(now)
+                photo = _Photo(now)
+                if not pin_key:
+                    photo.decision = "save"
+                self._photos[touch_id] = photo
                 actions.append(Capture(touch_id))
-            return actions
-        return [self._emit("touched")] if was_quiet else []
+            return keep + actions
+        return keep + ([self._emit("touched")] if was_quiet else [])
 
     def frame(self, touch_id: int, data: bytes | None, taken_at: float,
               now: float) -> list[Action]:
@@ -118,8 +140,7 @@ class WatchState:
             return []
         if photo.decision == "drop":
             return [Drop(touch_id)]
-        if photo.decision == "save" or now - photo.start >= PIN_WINDOW:
-            photo.decision = "save"
+        if photo.decision == "save":
             return [Save(touch_id, data, taken_at)]
         photo.held = (data, taken_at)
         return []
@@ -132,12 +153,6 @@ class WatchState:
                 and now - self._last_input >= QUIET_AFTER):
             self._quiet_sent = True
             actions.append(self._emit("quiet"))
-        for touch_id, photo in self._photos.items():
-            if photo.held and now - photo.start >= PIN_WINDOW:
-                data, taken_at = photo.held
-                photo.held = None
-                photo.decision = "save"
-                actions.append(Save(touch_id, data, taken_at))
         return actions
 
     def unlock(self, reason: str, now: float) -> list[Action]:
@@ -148,7 +163,7 @@ class WatchState:
         for touch_id, photo in self._photos.items():
             if photo.decision is not None:
                 continue
-            drop = reason == "pin" and now - photo.start < PIN_WINDOW
+            drop = reason == "pin"
             photo.decision = "drop" if drop else "save"
             if photo.held:
                 data, taken_at = photo.held
@@ -201,7 +216,11 @@ class Watch:
 
     def input(self, type: int, code: int, value: int) -> None:
         if is_touch(type, code, value):
-            self._queue.put(("input", self._clock()))  # a timestamp only
+            pin_key = type == e.EV_KEY and is_pin_key(code)
+            self._queue.put(("input", self._clock(), pin_key))  # never the key itself
+
+    def wrong_pin(self) -> None:
+        self._queue.put(("wrong", self._clock()))
 
     def summary(self) -> dict:
         """Touches and saved photos of the current or last lock."""
@@ -274,12 +293,14 @@ class Watch:
                 self._execute(self._state.unlock(reason, now))
         elif kind == "input":
             before = self._state.touches
-            actions = self._state.input(args[0])
+            actions = self._state.input(*args)
             if self._state.touches != before:
                 with self._summary_lock:
                     self._touches = self._state.touches
                 log.info("touched while frozen (touch %d)", self._state.touches)
             self._execute(actions)
+        elif kind == "wrong":
+            self._execute(self._state.wrong_pin(args[0]))
         elif kind == "frame":
             touch_id, data, taken_at = args
             self._in_flight -= 1

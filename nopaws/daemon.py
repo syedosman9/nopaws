@@ -49,9 +49,12 @@ def run(
     def on_event(_dev, event) -> None:
         # Runs in the locker's reader thread. Nothing here is logged; the
         # matcher sees key-downs only and goes first (unlocking never waits on
-        # the cat), watch.input only queues a timestamp.
+        # the cat), watch only queues a timestamp and "was it a PIN key".
         if matcher is not None and event.type == ecodes.EV_KEY and event.value == 1:
+            wrong = matcher.wrong
             matcher.key_down(event.code)
+            if matcher.wrong != wrong:
+                watch.wrong_pin()
         watch.input(event.type, event.code, event.value)
 
     def unlock_by_pin() -> None:
