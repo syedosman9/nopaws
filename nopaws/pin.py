@@ -28,6 +28,12 @@ DIGITS = {
     **{getattr(e, f"KEY_KP{d}"): str(d) for d in range(10)},
 }
 ENTER = {e.KEY_ENTER, e.KEY_KPENTER}
+PIN_KEYS = set(DIGITS) | ENTER | {e.KEY_BACKSPACE, e.KEY_ESC}
+
+
+def is_pin_key(code: int) -> bool:
+    """True for a key used to type a PIN: digits, Enter, Backspace, Esc."""
+    return code in PIN_KEYS
 
 
 class PinError(ValueError):

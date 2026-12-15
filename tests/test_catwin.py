@@ -118,3 +118,12 @@ def test_out_position_is_fully_outside_the_window():
     s = catwin.CAT * catwin.PEEK_SCALE
     cx, _ = catwin.out_center()
     assert cx - s / 2 >= catwin.WIN_W
+
+
+def test_model_touched_again_while_jumping_updates_camera():
+    m = CatModel()
+    m.apply({"state": "frozen", "camera": True})
+    m.apply({"state": "touched", "camera": False})
+    assert m.camera is False
+    assert m.apply({"state": "touched", "camera": True}) == "jump"
+    assert m.camera is True

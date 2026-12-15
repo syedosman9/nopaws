@@ -47,12 +47,12 @@ def states(published):
     return [p["state"] for p in published]
 
 
-def test_touch_publishes_and_saves_after_window(make):
+def test_non_pin_key_publishes_and_saves(make):
     w, clock, published, store = make()
     w.lock_changed(True, "lock")
     w.input(e.EV_KEY, e.KEY_A, 1)
     assert wait_for(lambda: "touched" in states(published))
-    clock.now = 31.0
+    clock.now = 6.0
     assert wait_for(lambda: len(w.summary()["photos"]) == 1)
     assert wait_for(lambda: "quiet" in states(published))
     assert {"frozen", "touched", "quiet"} <= set(states(published))
@@ -71,17 +71,34 @@ def test_non_touch_input_is_ignored(make):
     assert "touched" not in states(published)
 
 
-def test_pin_unlock_saves_nothing(make):
+def test_mouse_motion_saves(make):
     w, clock, published, store = make()
     w.lock_changed(True, "lock")
-    w.input(e.EV_KEY, e.KEY_A, 1)
+    w.input(e.EV_REL, e.REL_X, 4)
+    assert wait_for(lambda: len(w.summary()["photos"]) == 1)
+
+
+def test_pin_keys_never_take_a_photo(make):
+    taken = []
+    w, clock, published, store = make(capture=lambda d: taken.append(d) or b"jpeg")
+    w.lock_changed(True, "lock")
+    for code in (e.KEY_1, e.KEY_BACKSPACE, e.KEY_KP2, e.KEY_ESC, e.KEY_ENTER):
+        w.input(e.EV_KEY, code, 1)
     assert wait_for(lambda: "touched" in states(published))
-    clock.now = 2.0
     w.lock_changed(False, "pin")
     assert wait_for(lambda: "unfrozen" in states(published))
-    time.sleep(0.1)
-    assert store.list() == []
-    assert w.summary()["photos"] == []
+    time.sleep(0.2)
+    assert taken == [] and store.list() == []
+    assert [p["camera"] for p in published if p["state"] == "touched"] == [False]
+
+
+def test_wrong_pin_saves(make):
+    w, clock, published, store = make()
+    w.lock_changed(True, "lock")
+    w.input(e.EV_KEY, e.KEY_1, 1)
+    w.wrong_pin()
+    w.lock_changed(False, "pin")
+    assert wait_for(lambda: len(store.list()) == 1)
 
 
 def test_capture_raising_is_survived(make):
