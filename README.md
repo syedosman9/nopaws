@@ -5,7 +5,8 @@
 nopaws blocks all keyboard, mouse and touchpad input on Wayland while your
 screen stays visible: videos keep playing, builds keep printing, downloads
 keep going. Press your secret keys to unlock. Made for cats, kids and
-keyboard cleaning.
+keyboard cleaning. While it's frozen, a cartoon cat keeps watch and takes a
+photo of whoever touches the laptop.
 
 <!-- TODO: demo GIF (about 5 s): a cat or a hand mashing the keyboard while a video keeps playing. -->
 ![nopaws demo](docs/demo.gif)
@@ -48,6 +49,7 @@ The installer asks you to choose a PIN (4 to 12 digits), then starts the
 | Is it frozen? | `sudo nopaws status` |
 | Change the PIN | `sudo nopaws set-pin` |
 | Which devices get frozen | `nopaws devices` |
+| Who touched it? | `sudo nopaws photos` |
 
 While frozen, the Caps Lock LED blinks. After 3 wrong PINs it stays lit while
 you have to wait before the next try (5 s, then 10, 20, up to 60 s).
@@ -68,13 +70,13 @@ If something goes wrong:
 
 ## The watch cat
 
-While frozen, a small cat peeks from the top-right corner of your screen. If
-someone touches the keyboard or mouse, it jumps out and says "Hey! Paws off!
+While frozen, a small cat peeks in from the right edge of your screen, near
+the top. If someone touches the keyboard, mouse or touchpad, it jumps out and says "Hey! Paws off!
 📸 Smile, you're on camera." and nopaws takes one webcam photo per touch.
 
 The cat starts with your desktop session (log out and in after installing, or
-run `nopaws cat &`). It needs `ffmpeg` and GTK 3 for Python; the installer
-adds them.
+run `nopaws cat &`). It needs `ffmpeg` and GTK 3 for Python; on Debian and
+Ubuntu the installer adds them.
 
 - **PIN rule:** a photo is taken on each touch, but it is only kept if the
   correct PIN does not unlock within 30 seconds of that touch. Typing your own
@@ -96,8 +98,8 @@ adds them.
 
 nopaws never logs or stores the keys you type. The PIN is kept only as a
 salted scrypt hash in `/etc/nopaws/config.toml`, readable by root only. The
-journal (`journalctl -u nopaws`) records locks, unlocks, wrong tries and
-timeouts, nothing more.
+journal (`journalctl -u nopaws`) records locks, unlocks, wrong tries,
+timeouts, touches while frozen and whether a photo was saved, nothing more.
 
 Photos from the watch cat are readable by root only and never leave the
 laptop. You are always told about the camera: the cat says so every time. There
@@ -116,7 +118,11 @@ sudo ./uninstall.sh --purge  # removes them too
 python3 -m pytest                 # unit and end-to-end tests, no root needed
 scripts/try-lock.sh               # a real 10 s lock, killed from outside after 20 s
 scripts/try-daemon.sh             # the daemon in dev mode for 90 s
+scripts/import-cat.py SHEET.png   # cut a new 3x3 cat sheet into nopaws/art/
 ```
+
+The cat art comes from one Gemini image; the prompt is in
+`docs/art/cat-prompt.md`.
 
 Tests that need root use a virtual keyboard, so your real input is never
 frozen. See the top of `tests/test_root_uinput.py`.
