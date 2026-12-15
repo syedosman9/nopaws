@@ -25,13 +25,18 @@ PEEK_SHOWN = 0.6  # share of the cat's width inside the window while peeking
 PEEK_TOP = 16
 JUMP_MARGIN = 16
 
-ALERT_MS = 300
-CYCLE_MS = 600
-SMUG_MS = 1000
-BYE_MS = 600
-BLINK_MS = 150
-BLINK_EVERY_MS = (3000, 6000)
+ALERT_MS = 700
+CYCLE_MS = 1400
+SMUG_MS = 2000
+BYE_MS = 1400
+BLINK_MS = 200
+BLINK_EVERY_MS = (4000, 8000)
 TICK_MS = 16  # ~60 fps, only while something moves
+SLIDE_S = 0.9  # peek in or back to peeking
+JUMP_S = 1.0  # jump out
+BUBBLE_S = 0.6  # bubble pops in
+FADE_S = 0.3  # bubble goes away
+DUCK_S = 0.9  # slide out after waving bye
 
 
 def bubble_text(camera: bool) -> str | None:
@@ -328,10 +333,10 @@ class _CatWindow:
         self._show()
         self._set_frame("watch")
         px, py = peek_center()
-        self.cx.to(px, 0.45, ease_out_cubic, now)
-        self.cy.to(py, 0.45, ease_out_cubic, now)
-        self.scale.to(PEEK_SCALE, 0.45, ease_out_cubic, now)
-        self.bubble.to(0.0, 0.15, ease_out_cubic, now)
+        self.cx.to(px, SLIDE_S, ease_out_cubic, now)
+        self.cy.to(py, SLIDE_S, ease_out_cubic, now)
+        self.scale.to(PEEK_SCALE, SLIDE_S, ease_out_cubic, now)
+        self.bubble.to(0.0, FADE_S, ease_out_cubic, now)
         self._animate()
         self._next_blink()
 
@@ -357,10 +362,10 @@ class _CatWindow:
     def _jump_out(self) -> None:
         now = self._now()
         jx, jy = jump_center()
-        self.cx.to(jx, 0.5, ease_out_cubic, now)
-        self.cy.to(jy, 0.5, ease_out_cubic, now)
-        self.scale.to(1.0, 0.5, ease_out_back, now)
-        self.bubble.to(1.0, 0.35, ease_out_back, now)
+        self.cx.to(jx, JUMP_S, ease_out_cubic, now)
+        self.cy.to(jy, JUMP_S, ease_out_cubic, now)
+        self.scale.to(1.0, JUMP_S, ease_out_back, now)
+        self.bubble.to(1.0, BUBBLE_S, ease_out_back, now)
         self._animate()
         self._cycle = 0
         self._cycle_frame()
@@ -374,14 +379,14 @@ class _CatWindow:
     def _quiet(self) -> None:
         self._gen += 1
         self._set_frame("smug")
-        self.bubble.to(0.0, 0.2, ease_out_cubic, self._now())
+        self.bubble.to(0.0, FADE_S, ease_out_cubic, self._now())
         self._animate()
         self._later(SMUG_MS, self._peek)
 
     def _leave(self) -> None:
         self._gen += 1
         self._set_frame("bye")
-        self.bubble.to(0.0, 0.2, ease_out_cubic, self._now())
+        self.bubble.to(0.0, FADE_S, ease_out_cubic, self._now())
         self._animate()
         self._later(BYE_MS, self._duck)
 
@@ -389,9 +394,9 @@ class _CatWindow:
         self._set_frame("duck")
         now = self._now()
         ox, _oy = out_center()
-        self.cx.to(ox + CAT * (self.scale.value - PEEK_SCALE) / 2, 0.4, ease_in_cubic, now)
+        self.cx.to(ox + CAT * (self.scale.value - PEEK_SCALE) / 2, DUCK_S, ease_in_cubic, now)
         self._animate()
-        self._later(450, self.win.hide)
+        self._later(int(DUCK_S * 1000) + 50, self.win.hide)
 
     # drawing ------------------------------------------------------------
 
